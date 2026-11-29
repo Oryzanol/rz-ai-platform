@@ -56,6 +56,10 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+  // 登录验证码按需出现：连续失败达阈值后（或注册/重置密码）才要求
+  const [loginCaptchaRequired, setLoginCaptchaRequired] = useState(false);
+  const needCaptcha = activeTab === 'register' || forgotPw || loginCaptchaRequired;
+
   const loadCaptcha = useCallback(async () => {
     if (CAPTCHA_PROVIDER !== 'pillow') return;
     try {
@@ -108,8 +112,9 @@ export default function LoginPage() {
     });
   }, [resetTurnstile]);
 
-  // Mount Turnstile or load Pillow captcha
+  // 仅在需要验证码时加载（登录态默认不加载）
   useEffect(() => {
+    if (!needCaptcha) return;
     if (CAPTCHA_PROVIDER === 'turnstile') {
       if (window.turnstile) {
         mountTurnstile();
@@ -122,7 +127,7 @@ export default function LoginPage() {
     } else {
       loadCaptcha();
     }
-  }, [mountTurnstile, loadCaptcha, activeTab, forgotPw]);
+  }, [mountTurnstile, loadCaptcha, needCaptcha]);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -150,10 +155,29 @@ export default function LoginPage() {
       return msgs.length > 0 ? msgs.join('；') : fallback;
     }
     if (typeof data.detail === 'string') return data.detail;
+    if (data.detail && typeof data.detail === 'object') {
+      const m = (data.detail as { message?: string }).message;
+      if (m) return m;
+    }
     return fallback;
   };
 
+  // 统一处理登录/SSO 失败：验证码达阈值时展开验证码区
+  const handleAuthError = (err: unknown, fallback: string) => {
+    const detail = (err as { response?: { data?: { detail?: unknown } } })
+      ?.response?.data?.detail;
+    if (detail && typeof detail === 'object' && !Array.isArray(detail)
+        && (detail as { code?: string }).code === 'captcha_required') {
+      setLoginCaptchaRequired(true);
+      setErrorMsg((detail as { message?: string }).message || '请填写验证码后重试');
+      return;
+    }
+    setErrorMsg(extractError(err, fallback));
+    if (needCaptcha) refreshCaptcha();
+  };
+
   const validateCaptcha = (): boolean => {
+    if (!needCaptcha) return true;
     if (CAPTCHA_PROVIDER === 'turnstile') {
       if (!turnstileToken) { setErrorMsg('请完成安全验证'); return false; }
     } else {
@@ -178,8 +202,7 @@ export default function LoginPage() {
           setErrorMsg(res.msg || '登录失败');
         }
       } catch (err: unknown) {
-        setErrorMsg(extractError(err, '综合管理平台登录失败，请检查账号或密码'));
-        refreshCaptcha();
+        handleAuthError(err, '综合管理平台登录失败，请检查账号或密码');
       } finally {
         setLogging(false);
       }
@@ -216,8 +239,7 @@ export default function LoginPage() {
         setErrorMsg(res.msg || (activeTab === 'login' ? '登录失败' : '注册失败'));
       }
     } catch (err: unknown) {
-      setErrorMsg(extractError(err, activeTab === 'login' ? '登录失败，请检查手机号或密码' : '注册失败'));
-      refreshCaptcha();
+      handleAuthError(err, activeTab === 'login' ? '登录失败，请检查手机号或密码' : '注册失败');
     } finally {
       setLogging(false);
     }
@@ -265,11 +287,16 @@ export default function LoginPage() {
     setSuccessMsg('');
     setPassword('');
     setConfirmPassword('');
-    refreshCaptcha();
+    setLoginCaptchaRequired(false);
+    if (tab === 'register') refreshCaptcha();
   };
 
   // 登录框高度按模式固定，切换时用 CSS transition 平滑过渡（参考毛玻璃示例）
-  const cardHeight = forgotPw ? 'h-[600px]' : activeTab === 'register' ? 'h-[660px]' : 'h-[540px]';
+  const cardHeight = forgotPw
+    ? 'h-[600px]'
+    : activeTab === 'register'
+      ? 'h-[660px]'
+      : loginCaptchaRequired ? 'h-[540px]' : 'h-[470px]';
 
   // 验证码 UI 组件
   const captchaSection = CAPTCHA_PROVIDER === 'turnstile' ? (
@@ -478,7 +505,7 @@ export default function LoginPage() {
                   </div>
                 )}
 
-                {captchaSection}
+                {needCaptcha && captchaSection}
 
                 {activeTab === 'login' && (
                   <button

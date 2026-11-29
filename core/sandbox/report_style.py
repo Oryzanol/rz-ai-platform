@@ -106,7 +106,8 @@ li { margin: 2px 0; }
             border-radius: 10px; padding: 10px 8px; text-align: center;
             background: #e9f3fa; box-sizing: border-box; }
 .kpi-label { font-size: 8.5pt; color: #6b7a8d; }
-.kpi-value { font-size: 16pt; font-weight: 700; color: #134b70; line-height: 1.25; }
+/* 数值用常规字重：字体只有 Regular，写 700 会被 Chrome 合成伪粗体（与 WeasyPrint 不一致） */
+.kpi-value { font-size: 16pt; font-weight: 400; color: #134b70; line-height: 1.25; }
 .kpi-sub { font-size: 8pt; color: #8a97a6; }
 
 /* 表格：**只有横向细线**，无竖边框（对齐参考件） */

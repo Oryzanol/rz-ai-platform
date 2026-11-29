@@ -345,7 +345,7 @@ _BRIEFS: dict[str, str] = {
                  '意味着什么（计划性差 / 审批与排期被动），点名紧急占比最高或恶化的园区；'
                  '数据支持时才提把非计划转计划的方向。',
   'flow': '阶段与状态流转（口径＝**当前快照**，不是流转史）：阶段×状态联合分布、'
-          '驳回/撤回/退回/延期中单数、审批与验收时长及超时情况、未关闭积压与卡点。'
+          '审批与验收时长及超时情况、未关闭积压与卡点。'
           '要说清**卡在哪个环节**（审批期 vs 实施期 vs 验收期）、哪个部门/园区最慢、'
           '是流程环节积压还是现场执行慢；积压按「统计期末 − 计划结束」的天数看。',
   'schedule': '执行时效与偏差（本章是重点）：计划时长与实际时长的差异（含散点图：'
@@ -501,7 +501,6 @@ def _trim_stats(stats: dict) -> dict:
     out['流程与状态'] = {'阶段快照': fl.get('stage'), '状态快照': fl.get('status'),
                        '审批时长': _duration_view(fl.get('approve')),
                        '验收时长': _duration_view(fl.get('accept')),
-                       '异常单': fl.get('exceptions'),
                        '未关闭单数': (fl.get('open') or {}).get('n'),
                        '其中已超期': (fl.get('open') or {}).get('overdue_n')}
   sc = stats.get('schedule')
@@ -866,7 +865,6 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
     d = {'阶段与状态（当前快照）': fl.get('stage_status'),
          '审批时长': _duration_view(fl.get('approve')),
          '验收时长': _duration_view(fl.get('accept')),
-         '异常单': fl.get('exceptions'),
          '未关闭': {'单数': op.get('n'), '占比': op.get('rate'),
                     '已过计划结束时间单数': op.get('overdue_n'),
                     '距计划结束天数Top（正＝已超期，负＝未到期）': op.get('rows')}}
@@ -880,12 +878,10 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
                         '验收P50': _human_minutes(r.get('验收P50分钟')),
                         '按时率%': r.get('按时率')}
                        for r in fl['by_level_duration']]
-    if fl.get('exception_rates'):
-      d['流程异常率'] = fl['exception_rates']
   elif role == 'schedule':
     sc = stats.get('schedule') or {}
     pts = sc.get('scatter') or []
-    shorter = sum(1 for p, a in pts if a <= p)
+    shorter = sum(1 for pt in pts if pt[1] <= pt[0])   # 点含等级第三元素，按位置取 p/a
     sd = sc.get('start_delay') or {}
     d = {'计划时长': sc.get('planned'), '实际时长': sc.get('actual'),
          '开始延迟': {'延迟单数': sd.get('late_n'), '延迟率%': sd.get('late_rate'),

@@ -92,14 +92,14 @@ def test_merge_columns_legacy_cache_claimed_by_default_company():
 
 
 def test_default_config_covers_measured_companies():
-  """默认清单 = 实测 5 家国内园区共 23 个部门（去重 14 个部门名，廊坊含 B 区两个）。"""
+  """默认清单 = 实测 5 家国内园区共 25 个部门（去重 15 个部门名，廊坊/平湖各含 B 区）。"""
   groups = configured_groups()
   assert [g['company_name'] for g in groups] == ['廊坊', '平湖', '惠州', '佛山', '重庆']
-  assert sum(len(g['names']) for g in groups) == 23
-  assert len(configured_names()) == 14
+  assert sum(len(g['names']) for g in groups) == 25
+  assert len(configured_names()) == 15
   assert configured_names() == [
     'A1', 'A2', 'A3', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12', 'A18',
-    'B1M1', 'B1M2',
+    'B1M1', 'B1M2', 'B1M3M4',
   ]
 
 

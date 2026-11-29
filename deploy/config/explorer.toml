@@ -1,0 +1,25 @@
+# taosExplorer（TDengine 自带的 Web 控制台）配置。
+#
+# 为什么需要这一份：**镜像自带的那份是坏的** —— `/etc/taos/explorer.toml` 里
+#   cluster = "http://buildkitsandbox:6041"
+# `buildkitsandbox` 是镜像**构建沙箱**的主机名，容器里解析不了（实测 `getent hosts` 失败），
+# 和之前遥测上报写死 `buildkitsandbox:6043` 是同一个坑。
+# 后果：界面能打开（HTTP 200），但**连不上库** —— 直接暴露 6060 也没用。
+#
+# `x_api` / `grpc`（指向 taosX，数据复制/备份）是**企业版**组件，社区版用不上，这里不写。
+#
+# ⚠️ 这个界面能执行**任意 SQL**（`DROP DATABASE dcim` 也就点一下），所以
+#    compose 里只把它绑到内网 IP，不放公网（照 rz-dcim-kafka-ui 的先例）。
+
+port = 6060
+addr = "0.0.0.0"
+log_level = "info"
+
+# worker 真正写入的实例（= `config/.env.production` 的 `TAOS_HOST`）。
+#
+# ⚠️ **别改回 `http://localhost:6041`**：容器里的 localhost 是本容器自己的 taosd ——
+#    那是 2026-10-13 迁移前的残留（2026-09-29 建、vnodes=2），`dcim` 库里只有廊坊B1M2
+#    两张表且已停更。登 6060 会看到"没有廊坊A"的假象。
+#    10-13 起 worker/后端的 `TAOS_HOST` 都指向这台新实例（vnodes=32），
+#    廊坊A + 廊坊B1M2 共 56 张表、约 215 万行都在它上面。
+cluster = "http://10.100.17.101:6041"

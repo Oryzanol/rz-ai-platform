@@ -1,0 +1,63 @@
+# SearXNG 配置（rz 联网调研模式专用）
+# 由 docker-compose 挂到容器 /etc/searxng/settings.yml
+#
+# 关键 1：search.formats 必须包含 json —— 默认只有 html，
+#   不开的话 rz 后端 `format=json` 请求会拿到 HTML，报「检索服务返回格式异常」。
+#
+# 关键 2：上游引擎必须选**部署网络能到达的**。默认引擎集里 google / duckduckgo /
+#   brave / startpage 在境内网络不可达（实测全部 timeout → 搜索返回 0 条还要白等超时），
+#   所以用 keep_only 只保留实测出结果的：bing / 360search / sogou / quark / mojeek。
+#   baidu 实测 IP 级 CAPTCHA（SearxEngineCaptchaException，suspended_time=3600），去掉了。
+#   换到能出海的网络时，把 google / duckduckgo 等加进 keep_only 即可。
+use_default_settings:
+  engines:
+    keep_only:
+      - bing
+      - 360search
+      - sogou
+      - quark
+      - mojeek
+
+# keep_only 只决定"保留哪些"，不改变引擎自身的启用状态（baidu 在默认集里是 disabled），
+# 所以这里必须显式打开，否则搜索会返回 0 条且**不报任何错**（没有引擎在跑）。
+engines:
+  - name: bing
+    disabled: false
+  - name: 360search
+    disabled: false
+  - name: sogou
+    disabled: false
+  - name: quark
+    disabled: false
+  - name: mojeek
+    disabled: false
+
+general:
+  debug: false
+  instance_name: "rz-search"
+
+search:
+  safe_search: 1            # 企业内网助手默认开安全搜索
+  autocomplete: ""
+  default_lang: "auto"
+  formats:
+    - html
+    - json
+
+server:
+  # 由 docker-compose 的 SEARXNG_SECRET 注入覆盖；此处留空占位
+  secret_key: "change-me-via-env"
+  limiter: false            # 内网单机调用，关掉限流（限流依赖真实客户端 IP，容器内会误伤）
+  image_proxy: false
+  public_instance: false
+
+ui:
+  static_use_hash: true
+
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 12.0
+  # 只走通用引擎；如需限定上游，在此显式列 engines
+  # engines:
+  #   - name: google
+  #   - name: bing

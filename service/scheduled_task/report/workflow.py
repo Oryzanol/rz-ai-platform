@@ -165,11 +165,15 @@ async def _notify_outcome(task, run, status, no_tickets: bool,
     )
 
 
-async def run_report_workflow(task, spec, now=None) -> None:
+async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
   """跑一份确定性报告。**不抛异常**（全部落库），由页面/通知体现成败。
 
   `now` 只给**补跑历史期次**用（传目标期的「次月 1 日」，与该期正常调度的触发时刻等价）；
   常规调度不传，按当前时刻算窗口与期号。
+
+  `stats_hook(stats, ds_dir, cur_win, prev_win)` 给**合并版**注入额外统计（变更合规数据）
+  并预绘图。在工作流 `run_compute` 之后、`existing` 汇总图表之前调用（可同步或异步），
+  异常一律降级为 warning —— 注入失败时合规章节出占位、报告照常生成（fail-soft）。
   """
   run_id = uuid.uuid4().hex
   thread_id = f'rz-agent-sched-{task.task_id}-{run_id}'
@@ -220,6 +224,16 @@ async def run_report_workflow(task, spec, now=None) -> None:
        'scope': scope_label, 'period': period}, ensure_ascii=False), encoding='utf-8')
 
     stats = await run_compute(ds_dir, Path(__file__).with_name(f'{spec.ticket}_compute.py'))
+
+    # 合并版：注入合规统计并预绘合规图（在工作流出图之前落盘，`existing` 才能扫到）。
+    # 失败只降级 —— 三章合规章回退占位说明，工单侧各章与 PDF 照常生成。
+    if stats_hook is not None:
+      try:
+        maybe = stats_hook(stats, ds_dir, cur_win, prev_win)
+        if asyncio.iscoroutine(maybe):
+          await maybe
+      except Exception as exc:  # noqa: BLE001 —— 注入失败不能拖垮报告
+        logger.warning('报告统计注入 hook 失败（合规章节将降级为占位）：%s', exc)
 
     # 详情：月报取代表单（5 条）；周报取**本期全部工单**（逐单看根因/处置，与月报形成区分）。
     # 代表单由统计层给出（`stats['detail_targets']`）：事件单＝按名称聚类的重复问题；

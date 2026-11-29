@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, CalendarClock, ClipboardList, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, CalendarRange, ClipboardList, type LucideIcon } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
 import { Card, CardContent } from '@/components/ui/card';
 
@@ -29,13 +29,21 @@ const entries: OpsEntry[] = [
     icon: ClipboardList,
     tone: 'bg-primary/10 text-primary',
   },
+  {
+    href: '/ops/change-forecast',
+    title: '变更预报',
+    desc: '查综合管理平台变更单，汇总实施期 / 等待期且计划窗口与未来 7 天有交集的变更，可按园区 / 数据中心 / 阶段 / 专业 / 变更类型筛选',
+    metric: '全部园区 · 每小时刷新 · 每日19点推送',
+    icon: CalendarRange,
+    tone: 'bg-chart-2/15 text-chart-2',
+  },
 ];
 
 export default function OpsPage() {
   return (
     <PlatformShell
       title="日常运维"
-      description="园区运维数据的日常统计入口，数据来自飞书园区群消息"
+      description="园区运维数据的日常统计与预报入口，数据来自飞书园区群消息与综合管理平台"
     >
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {entries.map((entry) => {

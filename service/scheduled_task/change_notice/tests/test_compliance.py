@@ -21,7 +21,7 @@ def _ev(**over):
   """默认一条「发过开始、有完成」的正常事件，按用例覆盖。"""
   base = {
     'park': '廊坊', 'planned_start': None, 'start_msg_time': None,
-    'has_start': True, 'end_msg_time': None, 'actual_end': None,
+    'has_start': True, 'end_msg_time': None, 'actual_end': None, 'has_end': True,
   }
   base.update(over)
   return base
@@ -64,30 +64,39 @@ def test_missing_start():
   assert '未发送变更开始通知' in miss[1], '明细写明缺开始'
 
 
-def test_completion_mismatch():
-  """③ 完成通知时间与实际完成不符：差值 > 阈值才不合规，等于阈值算合规。"""
+def test_end_notice():
+  """③ 当日 19:00 前未发送结束通知：未结束/进行中也判不合规，19:00 整点算合规。"""
   rule = compliance.RULES[2]
-  assert_equal(rule.key, 'completion_time_mismatch', '规则③ key')
-  cfg = compliance.Cfg(completion_diff_minutes=30)
-  sent = _ts(_dt(11))
+  assert_equal(rule.key, 'end_notice_missing_or_late', '规则③ key')
+  cfg = compliance.Cfg()
 
-  assert_equal(rule.fn(_ev(end_msg_time=sent, actual_end=_dt(11)), cfg)[0], True,
-               '完全一致 → 合规')
-  assert_equal(rule.fn(_ev(end_msg_time=sent, actual_end=_dt(11, 30)), cfg)[0], True,
-               '晚 30 分 = 阈值 → 合规')
-  assert_equal(rule.fn(_ev(end_msg_time=sent, actual_end=_dt(10, 30)), cfg)[0], True,
-               '早 30 分 = 阈值 → 合规')
-  early = rule.fn(_ev(end_msg_time=sent, actual_end=_dt(11, 31)), cfg)
-  assert_equal(early[0], False, '晚 31 分 → 不合规')
-  assert '相差' in early[1], '明细写明偏差'
-  assert_equal(rule.fn(_ev(end_msg_time=sent, actual_end=_dt(10, 29)), cfg)[0], False,
-               '早 31 分 → 不合规（取绝对值）')
+  # 未结束（has_end=False）→ 不合规（当天开始变更却没发结束）
+  miss = rule.fn(_ev(has_end=False, start_msg_time=_ts(_dt(10))), cfg)
+  assert_equal(miss[0], False, '未结束 → 不合规')
+  assert '未发送变更结束通知' in miss[1], '明细写明缺结束通知'
 
-  # 缺完成通知或实际完成时间 → 无法判定
-  assert_equal(rule.fn(_ev(end_msg_time=None, actual_end=_dt(11)), cfg)[0], None,
-               '缺完成通知 → 无法判定')
-  assert_equal(rule.fn(_ev(end_msg_time=sent, actual_end=None), cfg)[0], None,
-               '通知未写实际完成 → 无法判定')
+  # 锚点＝开始通知当天 10:00；结束通知 18:00 早于 19:00 → 合规
+  assert_equal(rule.fn(_ev(start_msg_time=_ts(_dt(10)), end_msg_time=_ts(_dt(18))),
+                       cfg)[0], True, '18:00 结束 → 合规')
+  # 恰好 19:00 整点发送 → 合规（相等算合规）
+  assert_equal(rule.fn(_ev(start_msg_time=_ts(_dt(10)), end_msg_time=_ts(_dt(19))),
+                       cfg)[0], True, '恰好 19:00 → 合规')
+  # 19:30 晚于 19:00 → 不合规
+  late = rule.fn(_ev(start_msg_time=_ts(_dt(10)), end_msg_time=_ts(_dt(19, 30))), cfg)
+  assert_equal(late[0], False, '19:30 结束 → 不合规')
+  assert '晚于当日 19:00' in late[1], '明细写明晚于 19:00'
+
+  # 无开始通知时回退计划开始作锚点：计划 10:00、结束 18:00 → 合规
+  assert_equal(rule.fn(_ev(planned_start=_dt(10), end_msg_time=_ts(_dt(18))), cfg)[0],
+               True, '回退计划开始作锚点 → 合规')
+
+  # 有结束标记但缺完成通知时刻 → 无法判定
+  assert_equal(rule.fn(_ev(start_msg_time=_ts(_dt(10)), end_msg_time=None), cfg)[0], None,
+               '缺完成通知时刻 → 无法判定')
+  # 无任何开始锚点 → 无法确定当日 19:00 边界
+  assert_equal(rule.fn(_ev(planned_start=None, start_msg_time=None,
+                           actual_start=None, end_msg_time=_ts(_dt(18))), cfg)[0], None,
+               '缺开始锚点 → 无法判定')
 
 
 def test_evaluate_empty():
@@ -105,12 +114,12 @@ def test_evaluate_empty():
 
 def test_evaluate_stats():
   """逐事件跑全部规则 → 统计 + 合规率 + 园区分布 + 明细条数。"""
-  cfg = compliance.Cfg(late_grace_minutes=0, completion_diff_minutes=30)
+  cfg = compliance.Cfg(late_grace_minutes=0)
   events = [
-    # 事件1：晚发 + 完成偏差 → 两条不合规 → 整体不合规
+    # 事件1：晚发（计划 10:00 / 开始 10:30）→ 仅规则① 不合规；结束 12:00 早于 19:00 合规
     _ev(park='廊坊', planned_start=_dt(10), start_msg_time=_ts(_dt(10, 30)),
         end_msg_time=_ts(_dt(12)), actual_end=_dt(11)),
-    # 事件2：缺开始 → 不合规
+    # 事件2：缺开始、无任何开始锚点 → 规则② 不合规；①③ 均无法判定
     _ev(park='平湖', has_start=False, end_msg_time=_ts(_dt(9)), actual_end=_dt(9)),
     # 事件3：完全合规
     _ev(park='廊坊', planned_start=_dt(10), start_msg_time=_ts(_dt(10)),
@@ -126,10 +135,11 @@ def test_evaluate_stats():
   assert_equal(rules['late_start_notice']['compliant'], 1, '规则① 合规 1（事件3）')
   assert_equal(rules['late_start_notice']['undetermined'], 1, '规则① 无法判定 1（事件2）')
   assert_equal(rules['missing_start_notice']['violations'], 1, '规则② 违规 1（事件2）')
-  assert_equal(rules['completion_time_mismatch']['violations'], 1, '规则③ 违规 1（事件1）')
+  assert_equal(rules['end_notice_missing_or_late']['violations'], 0,
+               '规则③ 违规 0（事件1/3 结束早于 19:00 合规，事件2 无法判定）')
 
-  # 详情：事件1 命中 2 条规则 + 事件2 命中 1 条 = 3 行
-  assert_equal(len(result['detail_rows']), 3, '不合规明细行数')
+  # 详情：事件1 命中规则① + 事件2 命中规则② = 2 行
+  assert_equal(len(result['detail_rows']), 2, '不合规明细行数')
   assert all({'园区', '数据中心', '工单号', '维护事项', '规则', '明细',
               '计划开始', '实际结束', '消息时间'} <= set(row) for row in result['detail_rows']), \
     '明细行列齐全'
@@ -180,7 +190,7 @@ def test_attribution_ts():
 def main():
   test_late_start()
   test_missing_start()
-  test_completion_mismatch()
+  test_end_notice()
   test_evaluate_empty()
   test_evaluate_stats()
   test_rule_table_extensible()

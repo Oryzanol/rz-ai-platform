@@ -96,6 +96,23 @@ def _table(headers: list[str], rows: list[list], nowrap_from: int | None = None,
   return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
 
 
+_PAIR_CHUNK = 8   # 单张横排表最多 8 个类别列，超出分段，避免 A4 横向溢出
+
+
+def _pair_table(label_head: str, value_head: str, rows: list[list]) -> str:
+  """两列「标签 + 计数」表改横排：类别做表头、计数做一行（省竖向空间、便于扫读）。
+
+  调用方已保证 rows 非空；类别多于 `_PAIR_CHUNK` 时拆成多张横表（如 Top10 → 8 + 2）。
+  """
+  out = []
+  for i in range(0, len(rows), _PAIR_CHUNK):
+    part = rows[i:i + _PAIR_CHUNK]
+    head = [label_head] + [r[0] for r in part]
+    body = [[value_head] + [r[1] for r in part]]
+    out.append(_table(head, body))
+  return ''.join(out)
+
+
 def _summary(items) -> str:
   """章末「本章要点」——**数据（图/表）在前、说明在后**（用户要求：先图再说明）。
   带一个小标签，否则跟在表格后面会分不清是表的一部分还是章级结论。
@@ -219,6 +236,12 @@ def _r_kpi(ctx: _Ctx, no: int) -> str:
                          kpi[k.key]['sub'])
                    for k in ctx.spec.kpi if k.key in kpi)
          + '</div>')
+  if 'notice_tickets' in kpi:
+    # 两个「数量」口径不同：本卡按工单号去重、数的是本周报文里出现过的单；
+    # 「变更总量」走工单侧、按计划实施窗口归属且一单一行（跨窗口的单一算在归属那一侧）。
+    out += ('<p class="note">「通报涉及变更单」按工单号去重，统计的是本期变更通知报文中'
+            '出现过的实际变更单数；「变更总量」取自变更工单、按计划实施窗口归属统计期，'
+            '一单一计。二者口径不同，数值不必相等。</p>')
   if ctx.stats.get('charts_suppressed'):
     # 样本过少时不出图：一张只有 1~2 个柱子的图读不出分布，还会给出 0.0/0.2 这类无意义刻度
     out += (f'<p class="note">本期仅 {ctx.stats.get("total", 0)} 条工单，样本过少，'
@@ -290,13 +313,23 @@ def _r_trend(ctx: _Ctx, no: int) -> str:
   # 只取趋势图：月报的节奏图排在自己的表附近（`_r_month_rhythm`），不能一并提前渲染
   out = ctx.chart(no, 'trend')
   prev_days = t.get('prev_days') or []
+  inflight = t.get('inflight') or []          # 合并版专用：当天变更统计涉及的不同变更工单数
+  headers = ['日期', '本期工单量', '上一期同日']
+  if inflight:
+    headers.append('当日进行中')
   rows = []
   for i, (lab, cur) in enumerate(zip(t['labels'], t['cur'])):
     # 月报 31 天 vs 上期 30 天：末位没有对位日期 → 「—」而不是 0（0 会被读成"上期当天零单"）
     none = prev_days and i < len(prev_days) and not prev_days[i]
     prev = '—' if none else (t['prev'][i] if i < len(t['prev']) else '—')
-    rows.append([lab, cur, prev])
-  out += _table(['日期', '本期工单量', '上一期同日'], rows)
+    row = [lab, cur, prev]
+    if inflight:
+      row.append(inflight[i] if i < len(inflight) else '—')
+    rows.append(row)
+  out += _table(headers, rows)
+  if inflight:
+    out += ('<p class="note">「当日进行中」＝该自然日「变更统计」的变更条数，与变更统计页'
+            '同日总数一致（同一取数口径）；与「本期工单量」（按计划开始日新开的单）口径不同。</p>')
   total, prev_total, mom = ctx.stats['total'], ctx.stats['prev_total'], ctx.stats['mom']
   out += f'<p>本周期共 <b>{total}</b> {_e(unit)}，上一期 <b>{prev_total}</b> {_e(unit)}，'
   if int(mom['delta'] or 0) == 0:
@@ -779,13 +812,14 @@ def _impact_detail_block(ctx: _Ctx) -> str:
 
 
 def _r_change_type(ctx: _Ctx, no: int) -> str:
-  """变更单专属：类型分布（计划/非计划/紧急）+ 类型×等级 + 各园区紧急占比。"""
+  """变更单专属：类型分布（计划/非计划/紧急）+ 类型×等级。"""
   ct = ctx.stats.get('change_type') or {}
   out = ctx.charts(no)
-  rows = [[r['label'], r['count'], r.get('prev', 0), f'{r["pct"]}%']
+  rows = [[r['label'], r['count'], r.get('prev', 0),
+           _delta_text(r['count'] - r.get('prev', 0)), f'{r["pct"]}%']
           for r in ct.get('rows') or []]
   if rows:
-    out += _table(['变更类型', '本期', '上一期', '占比'], rows)
+    out += _table(['变更类型', '本期', '上一期', '环比增减', '占比'], rows)
   bl = ct.get('by_level') or []
   if bl:
     out += '<p class="sum-head">类型 × 变更等级</p>'
@@ -794,13 +828,8 @@ def _r_change_type(ctx: _Ctx, no: int) -> str:
                     r.get('高风险', 0),
                     f'{r["高风险占比"]}%' if r.get('高风险占比') is not None else '—']
                    for r in bl])
-  bp = ct.get('by_park') or []
-  if bp:
-    out += '<p class="sum-head">各园区紧急变更占比</p>'
-    out += _table(['园区', '总单数', '紧急单数', '紧急占比'],
-                  [[r['园区'], r['总单数'], r['紧急单数'],
-                    f'{r["紧急占比"]}%' if r.get('紧急占比') is not None else '—']
-                   for r in bp])
+  # 「各园区紧急变更占比」表已删（用户 2026-11-26：与第 5 章园区对比、第 7 章紧急占比重复）；
+  # `by_park` 仍保留在 stats 里供解读层（narrate 的「紧急变更集中园区」）使用。
   return out + ctx.end(no)
 
 
@@ -837,18 +866,7 @@ def _r_flow(ctx: _Ctx, no: int) -> str:
             '（中间的空闲与等待期未计入）；各环节口径不同，不可相加。</p>')
 
   # 「分等级时效（P50）」表已删：与图 13（各等级审批/实施/验收 P50）同源，9 个数一字不差
-  exc = fl.get('exceptions') or []
-  rates = {r['异常']: r['占比'] for r in fl.get('exception_rates') or []}
-  if exc and rates:
-    out += '<p class="sum-head">流程异常</p>'
-    out += _table(['异常类型', '单数', '占比'],
-                  [[r['异常'], r['单数'],
-                    f'{rates[r["异常"]]}%' if r['异常'] in rates else '—']
-                   for r in exc])
-    out += '<p class="note">口径为当前状态快照（不是流转史），同一张单可能同时落在多类异常中。</p>'
-  elif exc:
-    out += '<p class="sum-head">流程异常</p>'
-    out += _table(['异常类型', '单数'], exc)
+  # 「流程异常」表已整块删除（撤回/退回/延期中实际从未出现，驳回也不单列）
 
   op = fl.get('open') or {}
   out += (f'<p>统计期末仍未关闭的变更单共 <b>{op.get("n", 0)}</b> 单'
@@ -903,17 +921,11 @@ def _r_schedule(ctx: _Ctx, no: int) -> str:
     out += ('<div class="callout">本周期计划结束或实施结束时间未回填，'
             '没有可计算按时完成率的变更单。</div>')
 
-  hist = [[r['档位'], r['单数']] for r in sc.get('delay_hist') or []]
-  if hist:
-    out += '<p class="sum-head">完成时间偏差分档（实际结束 − 计划结束）</p>'
-    out += _table(['档位', '单数'], hist)
+  # 「完成时间偏差分档」表已删（用户 2026-11-27：两列多行的分布由其横轴图 `08_delay_hist`
+  # 直接呈现，再列一张表只是重复；该类数据一律以图表达，不再出同源表）。
 
-  bt = sc.get('by_type') or []
-  if bt:
-    out += '<p class="sum-head">按变更类型的按时率</p>'
-    out += _table(['变更类型', '参与统计', '按时单数', '按时率'],
-                  [[r['类型'], r['参与统计'], r['按时单数'],
-                    '—' if r.get('按时率') is None else f'{r["按时率"]}%'] for r in bt])
+  # 「按变更类型的按时率」表已删（用户 2026-11-26：与本章按时率总句、各园区按时率表重复，
+  # 类型维度的按时率信息量低），只留各园区一张。
   bp = sc.get('by_park') or []
   if bp:
     out += '<p class="sum-head">各园区按时率</p>'
@@ -1301,6 +1313,147 @@ def _r_risk_analysis(ctx: _Ctx, no: int) -> str:
   return out + ctx.end(no)
 
 
+# ---- 合并版合规章（变更通知合规审查 / 负责人职级匹配 / 通知报文质量） ----
+# 数据唯一来源是 `stats['notice']`（由 `change_notice.collect_notice_stats` 注入），
+# 全部**确定性渲染、0 次 LLM**（这些角色没有 `_BRIEFS`，解读层自动跳过）。
+# 数据缺失只出占位说明，绝不让整份报告失败。
+
+_NOTICE_DETAIL_HEADERS = ('园区', '数据中心', '工单号', '维护事项', '规则', '明细',
+                          '计划开始', '实际结束', '消息时间')
+
+# 变更等级不符合清单（负责人职级低于该变更等级要求）的列 + 固定列宽（%）。
+# 必须用 `table-layout:fixed` 分列宽：否则「维护事项」的长文本会吃掉全部宽度，
+# 把园区/负责人等短列挤成一字竖排（2026-11-26 实测）。宽度之和 = 100%。
+_LEVEL_MATCH_COLS = (
+  ('园区', '园区', '7%'), ('类型', '变更类型', '10%'), ('变更等级', '变更等级', '10%'),
+  ('工单号', '工单号', '19%'), ('维护事项', '维护事项', '26%'),
+  ('负责人', '现场负责人', '9%'), ('人员等级', '现场负责人等级', '10%'),
+  ('时间', '消息时间', '9%'),
+)
+
+
+def _level_match_table(rows: list[dict]) -> str:
+  cols = _LEVEL_MATCH_COLS
+  colgroup = '<colgroup>' + ''.join(f'<col style="width:{w}">' for _, _, w in cols) + '</colgroup>'
+  head = ''.join(f'<th>{_e(h)}</th>' for h, _, _ in cols)
+  body = ''.join(
+    '<tr>' + ''.join(f'<td>{_e(r.get(k, ""))}</td>' for _, k, _ in cols) + '</tr>'
+    for r in rows)
+  return (f'<table style="table-layout:fixed">{colgroup}'
+          f'<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>')
+
+
+def _fraction_pct(value) -> str:
+  """0–1 比例 → 百分比文本；None（无分母）→ '—'。"""
+  if value is None:
+    return '—'
+  return f'{float(value) * 100:.1f}%'
+
+
+def _notice_missing() -> str:
+  return ('<p class="note">本次未取到变更通知合规数据（群消息为空或解析失败），'
+          '本章无可用数据；工单侧各章不受影响。</p>')
+
+
+def _notice_detail_table(rows: list[dict]) -> str:
+  return _table(list(_NOTICE_DETAIL_HEADERS),
+                [[r.get(h, '') for h in _NOTICE_DETAIL_HEADERS] for r in rows])
+
+
+def _r_notice_compliance(ctx: _Ctx, no: int) -> str:
+  """第 12 章「变更合规与通报质量」：通知合规审查 + 负责人职级匹配 + 通知报文质量。
+
+  原三章（第 12/13/14）合并为一章、三者作小节（用户 2026-11-27：同属一个维度、分三章割裂）。
+  ① 合规率 + 规则命中表 + 各园区合规对比；② 负责人职级匹配；③ 报文完整率 + 时段/园区×规则
+  两图 + 原因/影响关键词分类。**每段各自判空、缺数据只跳过本小节**，不整章消失。子标题沿用
+  `sum-head` 样式（`h3` 不进目录书签体系）。全部确定性渲染、无 LLM。
+  """
+  notice = ctx.stats.get('notice') or {}
+  if not notice:
+    return _notice_missing()
+  out = ''
+
+  # ---- 小节一：通知合规审查 ----
+  comp = (notice.get('quality') or {}).get('compliance') or {}
+  if comp.get('total'):
+    total = comp['total']
+    compliant = comp.get('compliant_events') or 0
+    out += (f'<p>本期共 <b>{total}</b> 条变更通知，无任何不合规通知 <b>{compliant}</b> 条，'
+            f'合规率 <b>{_fraction_pct(comp.get("compliance_rate"))}</b>。'
+            '合规与否按下列规则逐条判定：缺数据判「无法判定」，不臆造、不计入不合规。</p>')
+    rule_rows = []
+    for r in comp.get('rules') or []:
+      denom = r['violations'] + r['undetermined'] + r['compliant']
+      rule_rows.append([r['title'], r['violations'], r['undetermined'], r['compliant'],
+                        _fraction_pct(r['compliant'] / denom if denom else None)])
+    out += _table(['判定规则', '违规次数', '无法判定', '合规', '合规率'], rule_rows)
+    parks = comp.get('by_park') or []
+    if parks:
+      out += '<p class="sum-head">各园区合规对比</p>'
+      out += _table(['园区', '合规', '不合规', '合规率'],
+                    [[p['park'], p['compliant'], p['violation'],
+                      _fraction_pct(p['compliant'] / (p['compliant'] + p['violation'])
+                                    if (p['compliant'] + p['violation']) else None)]
+                     for p in parks])
+
+  # ---- 小节二：负责人职级匹配 ----
+  match = (notice.get('quality') or {}).get('match') or {}
+  by = match.get('by') or []
+  if by:
+    m_total = sum(int(b.get('count') or 0) for b in by)
+    matched = int(match.get('matched') or 0)
+    out += '<p class="sum-head">负责人职级匹配</p>'
+    out += ('<p class="note">按变更等级核对负责人职级：低风险变更应由初级及以上人员负责，'
+            '中风险、高风险与紧急变更应由中级及以上人员负责；负责人为多人时按最高职级判定，'
+            '未评级或缺职级信息判「无法判定」。</p>')
+    out += _pair_table('判定结果', '变更量', [[b['label'], b['count']] for b in by])
+    out += (f'<p>可判定 <b>{matched}</b> 条（符合 + 不符合），符合率 '
+            f'<b>{match.get("rate", "—")}</b>；剩余 {m_total - matched} 条因负责人未评级'
+            '或无职级信息，无法判定。</p>')
+    viol = match.get('violations') or []
+    if viol:
+      ctx.appendix.append(('sec-level-match-appendix', '附录　变更等级不符合清单',
+                           _level_match_table(viol)))
+      out += (f'<p class="note">「不符合」共 {len(viol)} 条（负责人职级低于该变更等级要求），'
+              '完整清单见 <a href="#sec-level-match-appendix">'
+              '附录「变更等级不符合清单」</a>。</p>')
+
+  # ---- 小节三：通知报文质量 ----
+  quality = notice.get('quality') or {}
+  bottleneck = notice.get('bottleneck') or {}
+  q = ''
+  comp_rows = quality.get('completeness') or []
+  if comp_rows:
+    q += '<p class="sum-head">报文字段完整率</p>'
+    q += _table(['字段', '已填', '缺失', '缺失率'],
+                [[c['label'], c['present'], c['missing'], c['missing_rate']]
+                 for c in comp_rows])
+  # 两张图：数据在 `stats['notice']` 才出（`requires_key='notice'`），缺失不留占位
+  q += ctx.chart(no, 'chart_hour')
+  q += ctx.chart(no, 'chart_park_rule')
+  for title, key, head in (('变更原因分类', 'reason', '原因分类'),
+                           ('影响范围分类', 'scope', '影响范围分类')):
+    blk = bottleneck.get(key) or {}
+    rows = blk.get('rows') or []
+    if not rows:
+      continue
+    sample = blk.get('sample') or 0
+    q += (f'<p class="sum-head">{_e(title)}'
+          f'（按报文文本归类，样本量 {sample}）</p>')
+    q += _pair_table(head, '变更量', [[r['label'], r['count']] for r in rows])
+  detail = (quality.get('compliance') or {}).get('detail_rows') or []
+  if detail and getattr(ctx.spec, 'notice_appendix', True):
+    ctx.appendix.append(('sec-notice-appendix', '附录　不合规明细清单',
+                         _notice_detail_table(detail)))
+    q += (f'<p class="note">本期共 {len(detail)} 条不合规明细，完整清单见 '
+          '<a href="#sec-notice-appendix">附录「不合规明细清单」</a>。</p>')
+  elif detail:
+    q += _notice_detail_table(detail)
+  if q:
+    out += '<p class="sum-head">通知报文质量</p>' + q
+  return out + ctx.end(no)
+
+
 def _r_notes(ctx: _Ctx, no: int) -> str:
   spec = ctx.spec
   win = ctx.stats.get('window') or {}
@@ -1359,6 +1512,9 @@ _SECTION_RENDERERS: dict[str, object] = {
   'threshold_flow': _r_threshold_flow,
   # 质量与风险分析（确定性分级表）：质量行恒列 + 补充风险项，故障另带现存风险清单
   'risk_analysis': _r_risk_analysis,
+  # 合并版合规章（合规审查 + 职级匹配 + 报文质量三小节合一）：只读 stats['notice']，
+  # 确定性、0 次 LLM
+  'notice_compliance': _r_notice_compliance,
   'action': _r_action, 'notes': _r_notes,
 }
 

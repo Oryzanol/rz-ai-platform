@@ -17,6 +17,45 @@ export function ComplianceMetric({ label, value, cls }: {
   );
 }
 
+/** 取数期间的占位卡：骨架高度与 `ComplianceTile` 对齐，消除「空白 → 卡片蹦出」的跳动。
+ *  图标与标题是静态信息，直接显示；正文与底栏用脉冲占位条。 */
+export function ComplianceTileSkeleton({
+  icon: Icon, tone, title, cadence,
+}: {
+  icon: LucideIcon;
+  tone: string;
+  title: string;
+  cadence: string;
+}) {
+  return (
+    <Card className="flex flex-col border-border p-5">
+      <div className="flex items-center gap-2.5">
+        <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg', tone)}>
+          <Icon className="size-4" />
+        </span>
+        <span className="truncate text-base font-semibold">{title}</span>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{cadence}</span>
+      </div>
+
+      <div className="mt-3 space-y-2">
+        <div className="min-h-5">
+          <span className="block h-4 w-2/3 animate-pulse rounded bg-muted" />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {[0, 1, 2, 3].map((i) => (
+            <span key={i} className="h-5 w-14 animate-pulse rounded-md bg-muted" />
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-auto flex items-center justify-between gap-3 border-t border-border pt-3">
+        <span className="block h-3 w-24 animate-pulse rounded bg-muted" />
+        <span className="block h-3 w-16 animate-pulse rounded bg-muted" />
+      </div>
+    </Card>
+  );
+}
+
 /** 合规页四张汇总卡的统一形态：图标 + 标题 + 周期 + 一句语境 + 一排带色小数字指标
  *  + 底部查看详情。运行中摘要槽换成进度/状态句、指标行隐藏（数字是上一轮结果）。
  *  卡片上不放任何按钮，执行/刷新/终止都在点开的整屏看板里。 */

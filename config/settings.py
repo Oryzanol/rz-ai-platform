@@ -331,6 +331,10 @@ class Settings(BaseSettings):
   # 验证码方案: 'pillow' (本地数学算式) | 'turnstile' (Cloudflare)
   CAPTCHA_PROVIDER: str = 'pillow'
 
+  # 登录（手机号/综合管理平台）验证码按失败次数触发：窗口内失败达到阈值后才要求验证码
+  LOGIN_CAPTCHA_THRESHOLD: int = 5          # 15 分钟内失败达到该次数后要求验证码
+  LOGIN_CAPTCHA_WINDOW_SECONDS: int = 900   # 失败计数窗口（秒）
+
   # 受保护的管理员手机号（其他 admin 不能改其角色/权限/状态/密码）
   PROTECTED_ADMIN_PHONE: str = '18888888888'
   
@@ -589,12 +593,32 @@ class Settings(BaseSettings):
   # 等级命中缓存 7 天（查无此人固定 1 天）。
   CHANGE_NOTICE_CONTACT_LEVEL_TTL: int = 604800
   # 变更通知**合规周报**（分析报告 · `changenotice__nationwide__weekly`）的判定参数。
-  # 规则③：完成通知发送时间与实际完成时间的允许偏差（分钟），超过即判「不符」。
-  CHANGE_COMPLIANCE_COMPLETION_DIFF_MINUTES: int = 30
   # 规则①：计划开始后多少分钟内发开始通知仍算合规（默认 0 = 晚于计划开始即不合规）。
   CHANGE_COMPLIANCE_LATE_START_GRACE_MINUTES: int = 0
   # 回看天数：为「上周开始、本周完成」的单找到开始通知，避免误判规则①②。
   CHANGE_COMPLIANCE_LOOKBACK_DAYS: int = 7
+  # 工单关联（best-effort）：按 `ticket_no` 从综合管理平台变更单补「专业 / 部门」维度。
+  # 关闭或取数失败时只降级（专业/部门维度显示无数据），不影响报告出具。
+  CHANGE_COMPLIANCE_TICKET_LINK_ENABLED: bool = True
+
+  # ==================== 日常运维：变更预报汇总 ====================
+  # 查综合管理平台变更单，筛「实施期(2)/等待期(7)」且计划实施窗口与明天有交集的变更，
+  # 按园区 → 数据中心分组。**数据源是 mgmt 工单，不是群消息**（与 `change_notice` 不同）。
+  # 页面只读快照（不在打开时实时查 mgmt）；每小时预设固定刷新缓存，每天 19:00 刷新并推飞书群。
+  CHANGE_FORECAST_ENABLED: bool = False
+  # 每日刷新快照 + 推送飞书群（cron，Asia/Shanghai）。
+  CHANGE_FORECAST_CRON: str = '0 19 * * *'
+  # 每日 11 点推送「变更进度」（即日常变更统计 xlsx）（cron，Asia/Shanghai）。
+  CHANGE_FORECAST_PROGRESS_CRON: str = '0 11 * * *'
+  # 每小时只刷新快照、不推送。**跳过 19 点**（那一点归每日推送），避免同一分钟双跑。
+  CHANGE_FORECAST_REFRESH_CRON: str = '0 0-18,20-23 * * *'
+  # 推送专用群（变更通报测试群）；为空则不推送（**不回退逐园区群**）。
+  CHANGE_FORECAST_PUSH_CHAT_ID: str = ''
+  # JSON `{园区: chat_id}`；为空时回退复用 `CHANGE_NOTICE_FEISHU_PARK_CHATS`。
+  # 已被单群文件推送取代（仅旧 `_push` 逐园区卡片实现引用），新逻辑不再使用。
+  CHANGE_FORECAST_FEISHU_PARK_CHATS: str = ''
+  # 预报窗口天数（今天起 N 个自然日）；页面看未来 N 天，**推送仍只取明天**。
+  CHANGE_FORECAST_DAYS: int = 7
 
   # 实时数据用**独立消费组**：和配置类同组的话，配置线程重启触发的 rebalance
   # 会把实时消费一起带停（同组内不同 topic 的成员是一起 rebalance 的）
@@ -740,11 +764,11 @@ class Settings(BaseSettings):
   # 页面列/检查范围都以它为准；新增/撤掉园区或部门改这里（`--refresh-depts` 重解析 id/根目录）。
   DOC_UPDATE_DEPTS: str = (
     '廊坊:27WqDiazDVr:A1,A2,A3,A5,A6,A7,A8,A9,A10,A11,A12,A18,B1M1,B1M2;'
-    '平湖:27gIIjyTQ7n:A1,A2;惠州:27gIKJhwwZX:A2,A3;'
+    '平湖:27gIIjyTQ7n:A1,A2,B1M1,B1M3M4;惠州:27gIKJhwwZX:A2,A3;'
     '佛山:27gIL8vGj8F:A1,A2,A3;重庆:27oHS2fq6yp:A1,A2'
   )
-  # 从接口行里认部门名（不作列清单）：A 区 `A1`…；廊坊 B 区 `B1M1`/`B1M2`
-  DOC_UPDATE_DEPT_PATTERN: str = r'^(?:A\d+|B1M\d+)$'
+  # 从接口行里认部门名（不作列清单）：A 区 `A1`…；B 区 `B1M1`/`B1M2`/`B1M3M4`（平湖双模组）
+  DOC_UPDATE_DEPT_PATTERN: str = r'^(?:A\d+|B1M\d+(?:M\d+)?)$'
   # 期间 = 应到期（选 11 月就查 11 月报告）。设 N 时期间与该到期一起回退 N 月
   # （两者永远同源），默认 0 不回退。
   DOC_UPDATE_PERIOD_GRACE_MONTHS: int = 0

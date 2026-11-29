@@ -131,7 +131,6 @@ def build_facts(stats: dict, spec, role: str, details: dict | None = None) -> li
     fl = stats.get('flow') or {}
     lines += _flow_duration_facts(fl.get('durations'))
     lines += _flow_level_facts(fl.get('by_level_duration'))
-    lines += _flow_exception_facts(fl.get('exception_rates'))
   # ---- 阈值工单 ----
   elif role == 'threshold_intent':
     if _has_chart(spec, 'intent_park', role):
@@ -429,15 +428,6 @@ def _flow_level_facts(rows: list | None) -> list[str]:
                f'{_human_minutes(r.get("实施P50分钟"))}、验收 P50 '
                f'{_human_minutes(r.get("验收P50分钟"))}，按时率 {ot}')
   return out
-
-
-def _flow_exception_facts(rows: list | None) -> list[str]:
-  """流程异常率（当前状态快照，一张单可能同时落在多类）。"""
-  rows = rows or []
-  if not rows:
-    return []
-  return (['流程异常率（当前状态快照，同一张单可能同时落在多类）']
-          + [f'{r["异常"]} {r["单数"]} 单（占 {r["占比"]}%）' for r in rows])
 
 
 def _bands_facts(labels, counts, note: str) -> list[str]:

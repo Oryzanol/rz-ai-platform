@@ -21,7 +21,8 @@ import json
 import pandas as pd
 
 from service.scheduled_task.report.change_compute import compute_stats
-from service.scheduled_task.report.common import _pct_text, _trim0
+from service.scheduled_task.report.common import (_ordered_colors, _pct_text, _trim0,
+                                                  _TIME_LADDER)
 
 _WINDOW = {'cur': ('2026-10-05', '2026-10-11'), 'prev': ('2026-09-28', '2026-10-04')}
 
@@ -202,8 +203,6 @@ def test_flow_stage_status_and_approve():
                         'counts': [3, 0, 0, 0, 0]}, ap['hist']
   ac = fl['accept']
   assert ac['valid'] == 1 and ac['timeout_n'] == 0, ac
-  exc = {r['异常']: r['单数'] for r in fl['exceptions']}
-  assert exc == {'驳回': 0, '撤回': 0, '退回': 0, '延期中': 1}, exc
   op = fl['open']
   assert op['n'] == 3 and op['rate'] == 50.0, op
   assert op['overdue_n'] == 3, op          # 三单计划结束（10-06/10-09/10-10）都已过统计期末 10-11
@@ -285,7 +284,7 @@ def test_single_park_only_keys_absent_nationwide():
   """带 `companyName` 的全国帧**不得**产出部门与各环节键（否则全国报告混入园区内维度）。"""
   s = _stats()
   assert 'dept' not in s, s.get('dept')
-  for key in ('durations', 'by_level_duration', 'exception_rates'):
+  for key in ('durations', 'by_level_duration'):
     assert key not in s['flow'], (key, s['flow'].keys())
   assert 'dept' in _single_park_stats(), '单园区帧必须产出部门维度'
 
@@ -332,18 +331,6 @@ def test_by_level_duration_three_levels():
           by['中风险']['验收P50分钟'], by['中风险']['按时率']) == (None, 60.0, None, 100), by
   assert (by['高风险']['审批P50分钟'], by['高风险']['实施P50分钟'],
           by['高风险']['按时率']) == (10.0, 2970.0, 0), by
-
-
-def test_exception_rates_match_status_codes():
-  """异常率与 `status`/`stage` 码表一一对应，占比分母＝本期总量。"""
-  fl = _single_park_stats()['flow']
-  rates = {r['异常']: r for r in fl['exception_rates']}
-  assert list(rates) == ['驳回', '撤回', '退回', '延期中'], fl['exception_rates']
-  # 与既有异常计数同源（只多一列占比）
-  assert {r['异常']: r['单数'] for r in fl['exception_rates']} == \
-         {r['异常']: r['单数'] for r in fl['exceptions']}, fl
-  assert [rates[k]['占比'] for k in ('驳回', '撤回', '退回')] == [0, 0, 0], rates
-  assert rates['延期中']['单数'] == 1 and rates['延期中']['占比'] == 16.7, rates
 
 
 def test_kpi_keys_complete():
@@ -441,6 +428,19 @@ def test_negative_zero_is_normalized():
   assert _pct_text(-0.04) == '0%'
   assert _pct_text(16.7, signed=True) == '+16.7%'
   assert _pct_text(-0.04, signed=True) != '-0%'
+
+
+def test_scatter_carries_level_and_ordered_colors():
+  """散点每点带变更等级（第三元素）；顺序色板按档数等分取色、整数位保原文。"""
+  sc = _stats()['schedule']['scatter']
+  assert sc, 'fixture 有可对比单，散点不应为空'
+  allowed = {'低风险', '中风险', '高风险', '未标注'}
+  assert all(len(pt) == 3 and pt[2] in allowed for pt in sc), sc
+  # 6 档正好命中 6 个锚点 → 逐字等于顺序色板（保住大小写与既有色值）
+  assert _ordered_colors(6) == list(_TIME_LADDER), _ordered_colors(6)
+  cols = _ordered_colors(5)
+  assert len(cols) == 5 and cols[0] == _TIME_LADDER[0] and cols[-1] == _TIME_LADDER[-1], cols
+  assert _ordered_colors(1) == [_TIME_LADDER[0]]
 
 
 def main() -> int:

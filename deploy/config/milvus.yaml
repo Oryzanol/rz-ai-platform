@@ -1,0 +1,4 @@
+queryNode:
+  autoLoad:
+    enable: true
+

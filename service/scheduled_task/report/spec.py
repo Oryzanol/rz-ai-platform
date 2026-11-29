@@ -127,6 +127,11 @@ class ReportSpec:
   repeat_appendix: bool = False
   # 第 13 章「术语说明」选取的词条（键必须存在于 `TERM_GLOSSARY`）
   glossary: tuple[str, ...] = ()
+  # 是否为「变更通知合规 + 变更工单」合并版：开启后 `workflow` 从 `task['_notice_stats']`
+  # 注入合规数据到 `stats['notice']`，渲染层据此出合规章节；默认 False → 其余 spec 零变化。
+  notice_source: bool = False
+  # 合并版是否把「不合规明细清单」整体放附录（正文合规章只留汇总，明细进末尾附录）。
+  notice_appendix: bool = True
 
 
 # ⚠️ 第 13 章是给**管理层**看的「数据说明」，只写业务口径。
@@ -400,12 +405,11 @@ CHANGE_SPEC = ReportSpec(
     Chart('trend', '01_trend', '变更单量日趋势（本期 vs 上一期）', 3),
     Chart('month_rhythm', '01b_month_rhythm',
           '月内周节奏（工作日 vs 周末 日均单量）', 3, monthly_only=True),
-    Chart('level', '02_level', '变更等级分布', 4, '62%'),
+    Chart('level', '02_level', '变更等级分布', 4, '52%'),
     Chart('park', '03_park', '各园区变更单量（本期 vs 上一期）', 5,
           requires_key='park'),
     Chart('park_level', '04_park_level', '各园区变更等级结构', 5,
           requires_key='park'),
-    Chart('change_type', '05_change_type', '各变更类型单量环比变化分解', 7),
     Chart('approve_hist', '07_approve_hist', '审批时长区间分布', 8),
     Chart('delay_hist', '08_delay_hist', '实施完成偏差分布（相对计划结束）', 9),
     Chart('plan_actual', '11_plan_actual', '各变更单计划与实际实施时长', 9),
@@ -439,6 +443,116 @@ CHANGE_SPEC = ReportSpec(
     '平台数据不支持。',
   ),
 )
+
+# 合并版专用口径说明：工单侧沿用 `_CHANGE_DATA_NOTES`，再补合规侧三条（不合规判定基于
+# 园区群变更通知报文文本，缺数据判「无法判定」，与工单侧的经营分析是两套口径、分章呈现）。
+_NOTICE_DATA_NOTES: tuple[str, ...] = (
+  '合规章「变更合规与通报质量」（合规审查、负责人职级匹配、通知报文质量三小节）的数据来源是'
+  '各园区「日常运维工作」群里的**变更通知报文**，与工单侧的经营分析（来自变更单字段）是两套'
+  '独立口径，分章呈现、不互相换算。',
+  '合规判定基于群消息文本：发送晚于计划开始、当日未发开始、当日 19:00 前未发送结束通知三条规则；'
+  '缺数据的项判「无法判定」，不计入不合规，也不臆造结论。',
+  '「负责人职级匹配」的职级取自综合管理平台人员档案，按规则（低风险→初级及以上、'
+  '中/高风险/紧急→中级及以上）核对；档案缺等级或重名分不出时记「无法判定」。',
+)
+
+# 合并版（变更通知合规 + 变更工单分析）：对外入口是 `changenotice__{nationwide}__{weekly|monthly}`，
+# 由 `change_notice.workflow.run_change_compliance_task` 经 `report.workflow.run_report_workflow`
+# 驱动。**刻意不登记进 `_SPECS`**：`change__*` 各园区报告与 `CHANGE_SPEC` 逐字不变。
+# `ticket` 必须保持 `'change'` —— `run_compute` 按 `f'{spec.ticket}_compute.py'` 定位工单统计脚本。
+MERGED_CHANGE_SPEC = ReportSpec(
+  ticket='change',
+  capability='mgmt.query_change_ticket',
+  title='变更合规与工单分析报告',
+  filename='change-compliance-report',
+  data_source='综合管理平台 · 变更工单 + 园区群变更通知',
+  count_unit='单',
+  level_label='变更等级',
+  duration_label='审批/验收时长',
+  sections=(
+    '执行摘要',
+    '各项指标统计卡片',
+    '变更规模与趋势',
+    '变更等级分布',
+    '园区横向对比',
+    '专业分布',
+    '变更类型与紧急度',
+    '阶段与状态流转',
+    '执行时效与偏差',
+    '变更根因与风险控制分析',
+    '风险分析',
+    '变更合规与通报质量',
+    '综合评价与改进方向',
+    '数据说明',
+  ),
+  roles=('summary', 'kpi', 'trend', 'level', 'park', 'specialty', 'change_type', 'flow',
+         'schedule', 'change_cause', 'risk_analysis',
+         'notice_compliance',
+         'action', 'notes'),
+  kpi=(
+    Kpi('total', '变更总量'),
+    Kpi('notice_tickets', '通报涉及变更单'),
+    Kpi('daily_avg', '日均'),
+    Kpi('mom', '环比上期'),
+    Kpi('emergency', '紧急变更占比'),
+    Kpi('on_time', '按时完成率'),
+    Kpi('approve_timeout', '审批超时率'),
+    Kpi('backlog', '未关闭变更'),
+  ),
+  charts=(
+    Chart('scorecard', '00_scorecard', '关键指标综合评分（本期 vs 上一期）', 2, '60%'),
+    Chart('trend', '01_trend', '变更单量日趋势（本期 / 上一期 / 当日进行中）', 3),
+    Chart('month_rhythm', '01b_month_rhythm',
+          '月内周节奏（工作日 vs 周末 日均单量）', 3, monthly_only=True),
+    Chart('level', '02_level', '变更等级分布', 4, '52%'),
+    Chart('park', '03_park', '各园区变更单量（本期 vs 上一期）', 5,
+          requires_key='park'),
+    Chart('park_level', '04_park_level', '各园区变更等级结构', 5,
+          requires_key='park'),
+    Chart('approve_hist', '07_approve_hist', '审批时长区间分布', 8),
+    Chart('delay_hist', '08_delay_hist', '实施完成偏差分布（相对计划结束）', 9),
+    Chart('plan_actual', '11_plan_actual', '各变更单计划与实际实施时长', 9),
+    Chart('on_time_by_park', '09_on_time_by_park', '各园区按时完成率', 9,
+          requires_key='park'),
+    Chart('park_specialty', '10_park_specialty', '各园区 × 专业构成', 6,
+          requires_key='park'),
+    # 合规两张图（第 12 章「变更合规与通报质量」）：数据在 `stats['notice']` 时出图，
+    # 缺失时整图不出现、不留占位。
+    # **必须排在单园区专属图之前** —— 全国级 dept/stage 两张是尾部的隐形空位对，
+    # 合规图插在它们前面，全国级图号才连续。
+    Chart('chart_hour', '14_notice_hour', '变更时段分布', 12, requires_key='notice'),
+    Chart('chart_park_rule', '15_notice_park_rule', '各园区 × 规则违规构成', 12,
+          requires_key='notice'),
+    # 单园区专属（全国级没有 dept 键 → 两张图都不出、也不留占位）
+    Chart('dept', '12_dept', '各部门变更单量（本期 vs 上一期）', 5,
+          requires_key='dept'),
+    Chart('stage_duration', '13_stage_duration', '各变更等级审批 / 实施 / 验收时长（P50）', 8,
+          requires_key='dept'),
+  ),
+  glossary=('环比', '按时率', '超时率', '未关闭', 'P50', 'P90', '周内节奏'),
+  data_notes=_CHANGE_DATA_NOTES + _NOTICE_DATA_NOTES,
+  quality_rows=(),
+  duration_rows=(),
+  repeat_title='',
+  detail_columns=('项目名称', '变更原因', '风险控制措施', '回退方案'),
+  weekly_detail_columns=('项目名称', '变更原因', '风险控制措施'),
+  quality_fields=('变更原因', '风险控制措施'),
+  detail_summary_fields=('影响范围',),
+  unavailable=(
+    '**变更成功率 / 失败率 / 实际回退率**：平台没有记录"变更是否成功""是否实际执行了回退"'
+    '的闭环标记（回退方案只是计划中的预案，不代表发生过），因此不提供成功率、失败率与回退率。',
+    '**变更引发的事件**：变更单与事件工单之间没有关联字段，无法归属，**平台数据不支持，'
+    '需与事件工单联动后补充**。',
+    '**各阶段停留时长（全量）与 SLA 达标率**：列表只有当前阶段快照与审批/验收时长，'
+    '没有逐阶段的流转历史；平台也没有 SLA 目标时限字段，故不判定是否达标。',
+    '**重复变更（同一设备/系统短期内多次变更）**：变更单没有设备标识字段，无法按设备归并，'
+    '平台数据不支持。',
+    '**群消息口径下的变更成功率 / 回退**：通知报文里没有"变更结果是否成功""是否回退"的字段，'
+    '合规章只审通知是否按规矩发、负责人职级是否匹配、报文是否完整，不做成功率判定。',
+  ),
+  notice_source=True,
+)
+
 
 # 问题报告与前三类**不同构**：问题单的价值在**存量健康度**——问题压了多久、录入有多慢、
 # 哪些问题在反复发生。故新增 level_stage / aging / problem_objects / entry_lag 四个专属角色；

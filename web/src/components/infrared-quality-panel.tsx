@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScanEye } from 'lucide-react';
-import { ComplianceMetric, ComplianceTile } from '@/components/compliance-tile';
+import { ComplianceMetric, ComplianceTile, ComplianceTileSkeleton } from '@/components/compliance-tile';
 import { COUNT_ORDER, InfraredQualityBoard } from '@/components/infrared-quality-board';
 import {
   getInfraredQualityTasks,
@@ -14,25 +14,62 @@ export function InfraredQualityPanel() {
   const [data, setData] = useState<InfraredQualityOverview | null>(null);
   const [deptId, setDeptId] = useState('');
   const [open, setOpen] = useState(false);
+  // 首屏取数完成后再决定渲染卡片 / 骨架，避免「空白 → 卡片蹦出」
+  const [settled, setSettled] = useState(false);
+  // 任务列表要走 mgmt 上游（缓存 10 分钟，过期首拉数秒）→ 卡片首屏不拉，
+  // 只取 Mongo 侧摘要；点开看板才拉全量并显示「正在拉取任务列表…」。
+  const [tasksLoaded, setTasksLoaded] = useState(false);
+  const [loadingTasks, setLoadingTasks] = useState(false);
+  const deptRef = useRef('');
 
-  const load = useCallback(async (refresh = false) => {
+  const apply = useCallback(async (
+    withTasks: boolean,
+    opts: { refresh?: boolean; silent?: boolean } = {},
+  ) => {
+    if (withTasks && !opts.silent) setLoadingTasks(true);
     try {
-      const next = await getInfraredQualityTasks(deptId, refresh);
+      const next = await getInfraredQualityTasks(
+        deptRef.current, opts.refresh ?? false, withTasks);
       setData(next);
-      if (!deptId && next.dept?.dept_id) setDeptId(next.dept.dept_id);
+      if (!deptRef.current && next.dept?.dept_id) {
+        deptRef.current = next.dept.dept_id;
+        setDeptId(next.dept.dept_id);
+      }
+      if (withTasks) setTasksLoaded(true);
     } catch {
       // 面板是附加信息，取不到不打断合规页
+    } finally {
+      if (withTasks && !opts.silent) setLoadingTasks(false);
+      if (!opts.silent) setSettled(true);
     }
-  }, [deptId]);
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  // 首屏只取摘要（不碰上游任务列表）
+  useEffect(() => { void apply(false); }, [apply]);
 
+  // 有租约时轮询：任务已加载就一起刷新，否则只刷摘要；静默不高亮骨架
   useEffect(() => {
     if (!data?.running) return;
-    const timer = window.setInterval(() => { void load(); }, POLL_INTERVAL);
+    const timer = window.setInterval(
+      () => { void apply(tasksLoaded, { silent: true }); }, POLL_INTERVAL);
     return () => window.clearInterval(timer);
-  }, [data?.running, load]);
+  }, [data?.running, tasksLoaded, apply]);
 
+  const onOpen = () => {
+    setOpen(true);
+    if (!tasksLoaded) void apply(true);
+  };
+
+  const onDeptChange = (id: string) => {
+    deptRef.current = id;
+    setDeptId(id);
+    void apply(true);
+  };
+
+  if (!settled) {
+    return <ComplianceTileSkeleton icon={ScanEye} tone="bg-chart-1/15 text-chart-1"
+      title="红外巡检图片质量" cadence="按任务" />;
+  }
   if (!data?.enabled) return null;
 
   const pending = data.tasks.filter((t) => !t.checked_at && t.status !== 1).length;
@@ -58,8 +95,10 @@ export function InfraredQualityPanel() {
     ))
     : undefined;
 
-  const metaText = `${data.tasks.length} 个任务 · 待检测 ${pending}`
-    + (!running && latest?.status === 'failed' ? ' · 最近一次检测失败' : '');
+  const metaText = tasksLoaded
+    ? `${data.tasks.length} 个任务 · 待检测 ${pending}`
+      + (!running && latest?.status === 'failed' ? ' · 最近一次检测失败' : '')
+    : '打开看板加载任务列表';
 
   return (
     <>
@@ -71,17 +110,18 @@ export function InfraredQualityPanel() {
         summary={summary}
         metrics={metrics}
         meta={metaText}
-        onClick={() => setOpen(true)}
+        onClick={onOpen}
       />
 
       {open && (
         <InfraredQualityBoard
           data={data}
           deptId={deptId}
-          onDeptChange={setDeptId}
+          onDeptChange={onDeptChange}
           running={running}
+          loading={loadingTasks}
           onClose={() => setOpen(false)}
-          onRefresh={() => void load(true)}
+          onRefresh={() => void apply(true, { refresh: true })}
         />
       )}
     </>

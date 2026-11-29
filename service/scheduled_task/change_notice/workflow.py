@@ -107,8 +107,10 @@ def _parks_key(parks: list[str] | None) -> str:
 
 
 def _events_key(day: str, parks: list[str] | None, count: int, max_id: int) -> str:
-  """缓存键带数据水位：新消息入库 / 撤回删行都会让键变化 → 下次必重算。"""
-  return f'{_EVENTS_PREFIX}{day}:{_parks_key(parks)}:{count}:{max_id}'
+  """缓存键带数据水位与快照版本：新消息入库 / 撤回删行 / 解析口径换代都会让键变化
+  → 下次必重算（历史日水位不再变，靠版本号让旧解析立即失效）。"""
+  return (f'{_EVENTS_PREFIX}{day}:{_parks_key(parks)}:'
+          f'{store.SNAPSHOT_VERSION}:{count}:{max_id}')
 
 
 def _cache_ttl() -> int:

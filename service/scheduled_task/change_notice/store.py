@@ -20,7 +20,10 @@ from config.mongodb_conn import mongodb_manager
 logger = logging.getLogger(__name__)
 
 COLLECTION = 'change_notice_snapshots'
-SNAPSHOT_VERSION = 1
+# 3 = 负责人粘连再修（多姓名被 `.`/`+`/`&`/`~` 等连接符拼成一个 8 字假名）：
+# 历史快照里的 `contact` 是旧解析结果，必须换代让它重算一次。
+# （2 = 2026-11-28 多姓名被大空格拼成一个的初修。）
+SNAPSHOT_VERSION = 3
 _OP_TIMEOUT = 3
 _DT_TAG = '__dt__'
 

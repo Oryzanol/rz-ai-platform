@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
-import { ComplianceMetric, ComplianceTile } from '@/components/compliance-tile';
+import { ComplianceMetric, ComplianceTile, ComplianceTileSkeleton } from '@/components/compliance-tile';
 import {
   DrillAuditBoard, fmtTime, SEVERITY_ORDER, severityChip,
 } from '@/components/drill-audit-board';
@@ -27,6 +27,8 @@ function rosterStale(data: DrillAuditOverview): boolean {
 
 export function DrillAuditPanel() {
   const [data, setData] = useState<DrillAuditOverview | null>(null);
+  // 首屏取数完成后再决定渲染卡片 / 骨架，避免「空白 → 卡片蹦出」
+  const [settled, setSettled] = useState(false);
   const [notice, setNotice] = useState('');
   const [open, setOpen] = useState(false);
   const autoRefreshed = useRef(false);
@@ -36,6 +38,8 @@ export function DrillAuditPanel() {
       setData(await getDrillAuditOverview());
     } catch {
       // 面板是附加信息，取不到不打断合规页
+    } finally {
+      setSettled(true);
     }
   }, []);
 
@@ -104,6 +108,10 @@ export function DrillAuditPanel() {
     }
   };
 
+  if (!settled) {
+    return <ComplianceTileSkeleton icon={ClipboardCheck} tone="bg-chart-2/15 text-chart-2"
+      title="应急演练合规审查" cadence="每周" />;
+  }
   if (!data?.enabled) return null;
 
   const weeks = data.weeks ?? [];

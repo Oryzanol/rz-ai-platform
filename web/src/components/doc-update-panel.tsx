@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FileCheck2 } from 'lucide-react';
-import { ComplianceMetric, ComplianceTile } from '@/components/compliance-tile';
+import { ComplianceMetric, ComplianceTile, ComplianceTileSkeleton } from '@/components/compliance-tile';
 import { DocUpdateBoard } from '@/components/doc-update-board';
 import { DocUpdateProgressBar } from '@/components/doc-update-progress';
 import { useConfirm } from '@/components/confirm-dialog';
@@ -25,6 +25,8 @@ const STATUS_FALLBACK: Record<DocUpdateStatus, string> = {
 export function DocUpdatePanel() {
   const confirm = useConfirm();
   const [data, setData] = useState<DocUpdateOverview | null>(null);
+  // 首屏取数完成后再决定渲染卡片 / 骨架，避免「空白 → 卡片蹦出」
+  const [settled, setSettled] = useState(false);
   const [notice, setNotice] = useState('');
   const [open, setOpen] = useState(false);
   const [period, setPeriod] = useState('');
@@ -40,6 +42,8 @@ export function DocUpdatePanel() {
       setData(await getDocUpdateOverview(period));
     } catch {
       // 面板是附加信息，取不到不打断合规页
+    } finally {
+      setSettled(true);
     }
   }, [period]);
 
@@ -153,6 +157,10 @@ export function DocUpdatePanel() {
     void start({ period: target, force, ...scope });
   };
 
+  if (!settled) {
+    return <ComplianceTileSkeleton icon={FileCheck2} tone="bg-chart-2/15 text-chart-2"
+      title="文档更新检查" cadence="月度" />;
+  }
   if (!data?.enabled) return null;
 
   const verdict = data.verdict;

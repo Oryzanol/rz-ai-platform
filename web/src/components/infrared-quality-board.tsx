@@ -188,12 +188,14 @@ function RunProgress({ progress }: { progress: InfraredQualityProgress | null })
 /** 详情看板：勾任务 → 检测 → 看明细。任务列表与明细不同屏，点任务行进入明细，
  *  面包屑的「红外巡检图片质量」可返回任务列表；侧边栏与平台顶栏保持可见。 */
 export function InfraredQualityBoard({
-  data, deptId, onDeptChange, running, onClose, onRefresh,
+  data, deptId, onDeptChange, running, loading, onClose, onRefresh,
 }: {
   data: InfraredQualityOverview;
   deptId: string;
   onDeptChange: (id: string) => void;
   running: boolean;
+  /** 任务列表正在走上游拉取（缓存过期首拉数秒）——列表态显示占位，不显示空表 */
+  loading: boolean;
   onClose: () => void;
   onRefresh: () => void;
 }) {
@@ -342,6 +344,12 @@ export function InfraredQualityBoard({
                 imageColumns={IMAGE_COLUMNS}
               />
             </div>
+          </section>
+        ) : loading ? (
+          <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3
+            rounded-xl border border-border bg-card text-sm text-muted-foreground">
+            <Loader2 className="size-6 animate-spin text-muted-foreground/70" />
+            正在拉取任务列表…
           </section>
         ) : (
           <>

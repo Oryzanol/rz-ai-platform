@@ -77,9 +77,9 @@ _CQ_CONTACT = (
 
 _DUTY = 'A-1 11月19日 白班值班人员： | 供配电: 尹朝露 张月明 白峻豪 | 制冷: 郭俊迪 董阔'
 
-# 廊坊实测（2026-11-19）：`实际开始时间 / 实际结束时间 / 完成时间 / 变更完成描述`
-# 不在别名表里。原先被当成上一条字段的续行 → 丢实际时间、污染「现场负责人」；
-# 现记为 `unknown` 交模型兜底，且不再并入前一条字段。
+# 廊坊实测（2026-11-19）：`实际开始时间 / 实际结束时间 / 完成时间` 已登记为
+# 实际开始/结束（确定性解析）；仅 `变更完成描述` 仍未登记，记为 `unknown` 交模型兜底，
+# 且不再并入前一条字段（原先会污染「现场负责人」）。
 _LF_UNKNOWN = (
   '【变更完成-通知】 | 变更工单号：RZKJ-LF-A5-ZL-BG-20261119-7 | 变更地点：A5数据中心 | '
   '变更内容：UPS 季度维护 | 变更等级：中级 | 变更影响范围：M1模组 | 现场负责人：李四 | '
@@ -174,6 +174,21 @@ def test_contact_names():
   assert_equal(cn('0752-8883801 15130286145'), [], '纯号码串 → 空')
   assert_equal(cn('张三 李四'), ['张三', '李四'], '空格分隔两名')
   assert_equal(cn('秦   昊'), ['秦昊'], '大字间距合并')
+  # 2026-11-28 实测（RZKJ-LF-A11-ZL-BG-20261105-2）：两姓名间的多个空格曾被当字间距删掉，
+  # 拼成「赵磊韩利扬」。只有两侧都是单字时才算姓名内部字间距。
+  assert_equal(cn('赵磊  韩利扬'), ['赵磊', '韩利扬'], '两姓名间大字间距 → 分开')
+  assert_equal(cn('赵磊    韩利扬、王五'), ['赵磊', '韩利扬', '王五'], '大字间距 + 顿号混合')
+  assert_equal(cn('秦   昊：16636732002'), ['秦昊'], '单字间距仍合并、号码剥掉')
+  # 2026-11-28 实测（平湖 A2，RZKJ-PH-A2-ZNH-BG-20261112-1）：三名被 `.` `+` `&` `~` 连成一个
+  # 8 字假名。连接符必须在切分阶段就切开，不能靠后面的标点剥离（那样三名会粘成一体）。
+  assert_equal(cn('张坤.王泽涵.朱涵涛'), ['张坤', '王泽涵', '朱涵涛'], '点号连接三名 → 切开')
+  assert_equal(cn('张坤+王泽涵+朱涵涛'), ['张坤', '王泽涵', '朱涵涛'], '加号连接三名 → 切开')
+  assert_equal(cn('张坤&王泽涵~朱涵涛'), ['张坤', '王泽涵', '朱涵涛'], '&/~ 混用 → 切开')
+  # 无任何分隔的 8 字串（三名直接拼）判非法丢弃 → 负责人留空 → 回落模型兜底；
+  # 4 字真名（如「欧阳娜娜」）无法区分，仍会放过（已知残余风险）。
+  assert_equal(cn('张坤王泽涵朱涵涛'), [], '无分隔 8 字粘连体 → 丢弃，不产假名')
+  # 少数民族姓名里的「·」不是连接符，必须保留。
+  assert_equal(cn('阿依古丽·买买提'), ['阿依古丽·买买提'], '带「·」的少数民族姓名保留')
 
 
 def test_cq_contact():
@@ -192,6 +207,11 @@ def test_cq_contact():
   phone_only = parse.parse_message(_CQ_PHONE_ONLY, _T0, park='重庆')
   assert_equal(phone_only['contact'], '', '无姓名 → 负责人留空')
   assert extract.needs_llm(phone_only) is True, '有负责人标签却无姓名 → 兜底'
+
+  # 8 字粘连体（平湖 A2 实测）：三名粘成一串被判非法丢弃 → contact 变空 + 原文有负责人标签
+  # → 既有的模型兜底自动触发，从原文重新抽姓名（无需改 needs_llm 分支）。
+  blob = {'contact': '', '_text': '现场负责人：张坤王泽涵朱涵涛', 'unknown': []}
+  assert extract.needs_llm(blob) is True, '粘连判非法后 contact 为空 → 回落模型兜底'
 
 
 def test_source_table():
@@ -364,9 +384,9 @@ def test_unknown_labels():
   ev = parse.parse_message(_LF_UNKNOWN, _T0, park='廊坊')
   assert ev is not None and ev['fmt'] == 'lf'
   assert_equal(ev['contact'], '李四', '未知标签不再污染负责人')
-  assert ev['actual_start'] is None and ev['actual_end'] is None, '实际时间确定性解析为空'
-  assert_equal(ev['unknown'], ['实际开始时间', '实际结束时间', '完成时间', '变更完成描述'],
-               '未知语义标签按出现顺序记录')
+  assert ev['actual_start'].strftime('%m-%d %H:%M') == '11-19 16:07', '实际开始确定性解析'
+  assert ev['actual_end'].strftime('%m-%d %H:%M') == '11-19 17:26', '实际结束确定性解析'
+  assert_equal(ev['unknown'], ['变更完成描述'], '仅未登记的描述标签记为 unknown')
 
   cont = parse.parse_message(_LF_SCOPE_CONT, _T0, park='廊坊')
   assert_equal(cont['unknown'], [], '5F-3#电力室 不算未知语义标签')
@@ -387,12 +407,12 @@ def test_extract_fallback():
   # 只填空字段：已有 planned_start / contact 不被覆盖
   ev = parse.parse_message(_LF_UNKNOWN, _T0, park='廊坊')
   norm = extract.normalize(ev, {
-    'actual_start': '2026-11-19 16:07', 'actual_end': '2026-11-19 17:26',
+    'actual_start': '2026-11-19 10:00', 'actual_end': '2026-11-19 12:00',
     'planned_start': '2026-11-19 09:00', 'contact': '张三',
   })
   assert norm['actual_start'] > 0 and norm['actual_end'] > 0
   assert_equal(norm['planned_end'], 0, '抽不到的计划结束存 0')
-  assert extract.apply(ev, norm) is True
+  assert extract.apply(ev, norm) is False, '实际时间已确定性解析，模型不覆盖'
   assert ev['actual_start'].strftime('%H:%M') == '16:07'
   assert ev['actual_end'].strftime('%H:%M') == '17:26'
   assert ev['planned_start'].strftime('%H:%M') == '16:00', '已有计划时间不被覆盖'

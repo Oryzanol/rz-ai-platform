@@ -436,9 +436,9 @@ LLM 需要做全量/统计/聚合/报告时，数据先物化到沙箱（原始�
   **变更通知合规周报 PDF**（分析报告 · `changenotice__nationwide__weekly`）：同源取数出可下载 PDF，
   走 `change_notice/weekly_report.py`（`runner` 按 `changenotice__` 前缀早分支；类型 id 无下划线，与
   `change_notice__` 族互不吞并）。合规判定是可扩展规则表 `compliance.RULES`（加规则只追加一项）：① 发送
-  晚于计划开始 ② 当日未发开始 ③ 完成通知时间与实际完成不符（阈值
-  `CHANGE_COMPLIANCE_COMPLETION_DIFF_MINUTES` 默认 30 分钟）；缺数据判「无法判定」不臆造。判定依赖
-  `build._merge` 内部键 `has_start`/`start_msg_time`/`has_end`/`end_msg_time`（不进输出列）。
+  晚于计划开始 ② 当日未发开始 ③ 当日 19:00 前未发送结束通知（「当日」＝开始变更那天，锚点取开始
+  通知，缺则回退计划/实际开始；未结束/进行中也判不合规，19:00 整点算合规）；缺数据判「无法判定」不
+  臆造。判定依赖 `build._merge` 内部键 `has_start`/`start_msg_time`/`has_end`/`end_msg_time`（不进输出列）。
 - skills — 纯本地文档能力（`skills/` 目录），无外部 API 依赖；用户自建技能运行期写入 `skills/users/`
 - Coze Studio — 独立 Go 服务，后台 API 代理调用 (配置了但 `service/coze_proxy/` 未实现)
 - LLM — OpenAI 兼容 API，视觉模型默认 `qwen3.5-vl`，对话模型默认 `qwen3.5`

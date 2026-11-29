@@ -30,6 +30,10 @@ MATCH_KEY = '__match'
 MATCH_COLUMN = '等级匹配'
 PAGE_COLUMNS = (*COLUMNS[:COLUMNS.index('现场负责人等级') + 1], MATCH_COLUMN,
                 *COLUMNS[COLUMNS.index('现场负责人等级') + 1:])
+# 分组表（图片 + 11:00/19:00 推送的分组 xlsx）专用列：去消息时间/实际起止/工单号，
+# 计划时间缺失回落实际，末列等级匹配。数据中心列另在首列，不计入这里。
+GROUPED_COLUMNS = ('变更类型', '维护事项', '执行状态', '计划开始', '计划结束',
+                   '变更等级', '现场负责人', '现场负责人等级', MATCH_COLUMN)
 _STATUS_RANK = {'已完成': 3, '已取消': 2, '进行中': 1}
 # 变更类型 → 现场负责人最低职级（中/高/紧急均要求中级；未标注无依据不判定）
 _REQUIRED_RANK = {'低风险变更': 1, '中风险变更': 2,
@@ -162,6 +166,33 @@ def to_rows(events: list[dict], *, with_match: bool = False) -> list[dict]:
       row[MATCH_KEY] = match_of(row['变更类型'], row['现场负责人等级'])
     rows.append(row)
   return rows
+
+
+def group_view(row: dict) -> dict:
+  """把一行（14 列或带 `__match` 的快照/实时行）投影成 GROUPED_COLUMNS 展示字典。
+
+  计划开始 / 计划结束 缺失时回落实际开始 / 实际结束（A18 只报实际时间）。
+  等级匹配：实时行已有 `__match` 直接用；快照行无 `__match` 时现算，两路一致。
+  保留园区 / 数据中心两键供 `_group_by_park_dc` 分组。
+  """
+  out = {'园区': row.get('园区', ''), '数据中心': row.get('数据中心', '')}
+  planned_start = row.get('计划开始') or row.get('实际开始') or ''
+  planned_end = row.get('计划结束') or row.get('实际结束') or ''
+  match = (row.get(MATCH_COLUMN) or row.get(MATCH_KEY)
+           or match_of(row.get('变更类型', ''), row.get('现场负责人等级', '')))
+  values = {
+    '变更类型': row.get('变更类型', ''),
+    '维护事项': row.get('维护事项', ''),
+    '执行状态': row.get('执行状态', ''),
+    '计划开始': planned_start,
+    '计划结束': planned_end,
+    '变更等级': row.get('变更等级', ''),
+    '现场负责人': row.get('现场负责人', ''),
+    '现场负责人等级': row.get('现场负责人等级', ''),
+    MATCH_COLUMN: match,
+  }
+  out.update(values)
+  return out
 
 
 def overview(events: list[dict]) -> list[dict]:

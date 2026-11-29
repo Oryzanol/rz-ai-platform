@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import io
 import json
 import logging
 from typing import Optional
@@ -12,6 +13,14 @@ from typing import Optional
 from service.feishu.client import get_api_client
 
 logger = logging.getLogger(__name__)
+
+
+class _NamedBytesIO(io.BytesIO):
+  """带 `name` 的字节流：lark 只收 `io.IOBase`，httpx 的 multipart 文件名取自 `.name`。"""
+
+  def __init__(self, data: bytes, name: str):
+    super().__init__(data)
+    self.name = name
 
 
 def build_markdown_card(text: str) -> str:
@@ -115,3 +124,90 @@ async def update_card(message_id: str, text: str) -> None:
   )
   response = await asyncio.to_thread(client.im.v1.message.patch, request)
   _check(response, 'update_card')
+
+
+async def create_file(chat_id: str, data: bytes, file_name: str) -> None:
+  """向目标会话发一个文件附件：先上传拿 file_key，再发 msg_type='file' 消息。"""
+  client = get_api_client()
+  if not client:
+    return
+  from lark_oapi.api.im.v1 import (
+    CreateFileRequest, CreateFileRequestBody,
+    CreateMessageRequest, CreateMessageRequestBody,
+  )
+
+  upload = (
+    CreateFileRequest.builder()
+    .request_body(
+      CreateFileRequestBody.builder()
+      .file_type('stream')
+      .file_name(file_name)
+      .file(_NamedBytesIO(data, file_name))
+      .build(),
+    )
+    .build()
+  )
+  up_resp = await asyncio.to_thread(client.im.v1.file.create, upload)
+  _check(up_resp, 'file_upload')
+  file_key = getattr(getattr(up_resp, 'data', None), 'file_key', None)
+  if not file_key:
+    raise RuntimeError('飞书 file_upload 未返回 file_key')
+
+  content = json.dumps({'file_key': file_key}, ensure_ascii=False)
+  message = (
+    CreateMessageRequest.builder()
+    .receive_id_type('chat_id')
+    .request_body(
+      CreateMessageRequestBody.builder()
+      .receive_id(chat_id)
+      .msg_type('file')
+      .content(content)
+      .build(),
+    )
+    .build()
+  )
+  resp = await asyncio.to_thread(client.im.v1.message.create, message)
+  _check(resp, 'create_file')
+
+
+async def create_image(chat_id: str, data: bytes) -> None:
+  """向目标会话发一张图片：先上传拿 image_key，再发 msg_type='image' 消息。"""
+  client = get_api_client()
+  if not client:
+    return
+  from lark_oapi.api.im.v1 import (
+    CreateImageRequest, CreateImageRequestBody,
+    CreateMessageRequest, CreateMessageRequestBody,
+  )
+
+  upload = (
+    CreateImageRequest.builder()
+    .request_body(
+      CreateImageRequestBody.builder()
+      .image_type('message')
+      .image(_NamedBytesIO(data, 'image.png'))
+      .build(),
+    )
+    .build()
+  )
+  up_resp = await asyncio.to_thread(client.im.v1.image.create, upload)
+  _check(up_resp, 'image_upload')
+  image_key = getattr(getattr(up_resp, 'data', None), 'image_key', None)
+  if not image_key:
+    raise RuntimeError('飞书 image_upload 未返回 image_key')
+
+  content = json.dumps({'image_key': image_key}, ensure_ascii=False)
+  message = (
+    CreateMessageRequest.builder()
+    .receive_id_type('chat_id')
+    .request_body(
+      CreateMessageRequestBody.builder()
+      .receive_id(chat_id)
+      .msg_type('image')
+      .content(content)
+      .build(),
+    )
+    .build()
+  )
+  resp = await asyncio.to_thread(client.im.v1.message.create, message)
+  _check(resp, 'create_image')

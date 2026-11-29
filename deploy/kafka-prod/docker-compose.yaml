@@ -1,0 +1,80 @@
+# DCIM 接入用 Kafka —— 生产部署（单节点 KRaft）
+#
+# 依据《DCIM Kafka 接口文档(接入) V1.0》§2：Kafka ≥3.2.3、消息保留 24h、SASL_PLAINTEXT/PLAIN、账号 sspaas；
+# Broker 名用 hosts 解析（禁用 IP:端口）。账号/密码默认即用（见 kafka_server_jaas.conf）。
+#
+# 两个 listener：
+#   - SASL_PLAINTEXT:9094 —— **对外**（DCIM 推数据用），advertised 为 ${KAFKA_ADVERTISED_HOST}
+#   - INTERNAL:9092       —— **仅容器网络内**（同网 worker / init 建 topic 用），不对外发布
+#
+# 用法（一条命令起全栈）：
+#   export KAFKA_ADVERTISED_HOST=dcim-broker-lfrz     # DCIM 可解析的域名
+#   docker compose up -d                              # 起 broker + 自动建 topic
+services:
+  kafka:
+    image: docker.m.daocloud.io/apache/kafka:3.7.1
+    container_name: rz-dcim-kafka
+    restart: unless-stopped
+    ports:
+      - "9094:9094"          # 只对外开 SASL 端口；INTERNAL 9092 不发布
+    environment:
+      CLUSTER_ID: 5L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LISTENERS: SASL_PLAINTEXT://:9094,INTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: SASL_PLAINTEXT://${KAFKA_ADVERTISED_HOST:-dcim-broker-lfrz}:9094,INTERNAL://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,SASL_PLAINTEXT:SASL_PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      # 镜像启用 SASL listener 时要求通过 KAFKA_OPTS 指定 JAAS 文件
+      KAFKA_OPTS: -Djava.security.auth.login.config=/etc/kafka/secrets/kafka_server_jaas.conf
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_RETENTION_HOURS: 24     # broker 默认；配置 topic 由 topic 级覆盖为 30 天
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+      - ./kafka_server_jaas.conf:/etc/kafka/secrets/kafka_server_jaas.conf:ro
+      - ./client.properties:/etc/kafka/secrets/client.properties:ro
+    networks:
+      - dcim-kafka-net
+    healthcheck:
+      # 探针走 INTERNAL listener（advertised 即 kafka:9092，容器内可解析、无认证）；
+      # 对外 SASL 9094 的连通性用部署手册第二节的「对外 SASL 通道自检」单独验证。
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+
+  # 自动建 topic（幂等）：broker 健康后执行一次，无需手工跑脚本
+  kafka-init:
+    image: docker.m.daocloud.io/apache/kafka:3.7.1
+    container_name: rz-dcim-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    # 用列表形式传脚本：避免字符串 command 被拆词、YAML 折叠改变换行
+    command:
+      - |
+        for t in ems-config-space-rz ems-config-device-rz ems-config-point-rz; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+            --create --if-not-exists --topic "$$t" --partitions 3 --replication-factor 1 \
+            --config retention.ms=2592000000
+        done
+        echo "[kafka-init] topics ready:"
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+    networks:
+      - dcim-kafka-net
+    restart: "no"
+
+networks:
+  dcim-kafka-net:
+    name: dcim-kafka-net
+
+volumes:
+  kafka_data:

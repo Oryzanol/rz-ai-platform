@@ -691,8 +691,12 @@ def _build_scorecard(items) -> dict:
   return {'rows': rows, 'cur': cur, 'prev': prev}
 
 
-def _draw_scorecard(sc, name, plt, rz_save) -> None:
-  """雷达图：上一期虚线 + 本期实线；环线不标数字（图上不加数值标签的硬规则）。"""
+def _draw_scorecard(sc, name, plt, rz_save, show_prev: bool = True) -> None:
+  """雷达图：上一期虚线 + 本期实线；环线不标数字（图上不加数值标签的硬规则）。
+
+  `show_prev=False`（无上一期可用时）不画上一期虚线/填充，图例只留本期。
+  默认 True → 五类兄弟报告行为逐字不变。
+  """
   rows = (sc or {}).get('rows') or []
   if len(rows) < 3:
     return
@@ -703,7 +707,6 @@ def _draw_scorecard(sc, name, plt, rz_save) -> None:
   n = len(labels)
   angles = [i * 2 * pi / n for i in range(n)] + [0]
   cur_vals = [float(v) for v in sc['cur']] + [float(sc['cur'][0])]
-  prev_vals = [float(v) for v in sc['prev']] + [float(sc['prev'][0])]
   fig, ax = plt.subplots(figsize=(5.4, 4.8), subplot_kw={'polar': True})
   ax.set_theta_offset(pi / 2)
   ax.set_theta_direction(-1)
@@ -713,9 +716,11 @@ def _draw_scorecard(sc, name, plt, rz_save) -> None:
   ax.set_yticks([20, 40, 60, 80, 100])
   ax.set_yticklabels([])              # 环线不标数字：图上不加任何数值标签（硬规则）
   ax.grid(color='#dfe8f2')
-  ax.plot(angles, prev_vals, color=prev_c, linewidth=1.6, linestyle='--',
-          label='上一期')
-  ax.fill(angles, prev_vals, color=prev_c, alpha=0.10)
+  if show_prev:
+    prev_vals = [float(v) for v in sc['prev']] + [float(sc['prev'][0])]
+    ax.plot(angles, prev_vals, color=prev_c, linewidth=1.6, linestyle='--',
+            label='上一期')
+    ax.fill(angles, prev_vals, color=prev_c, alpha=0.10)
   ax.plot(angles, cur_vals, color=cur_c, linewidth=2.0, label='本期')
   ax.fill(angles, cur_vals, color=cur_c, alpha=0.18)
   _legend_below(ax)
@@ -735,12 +740,16 @@ def _dumbbell(ax, labels: list, cur: list, prev: list, colors: list,
   cur, prev = list(cur)[:len(labels)], list(prev)[:len(labels)]
   ax.set_yticks(ys)
   ax.set_yticklabels(labels)
+  # 连接线：更细、更淡的中性灰，圆端点收口（原先 2.2 粗线观感偏「块状」）
   for y, p, c in zip(ys, prev, cur):
-    ax.plot([p, c], [y, y], color='#c9d3df', linewidth=2.2, zorder=1,
+    ax.plot([p, c], [y, y], color='#dbe2ea', linewidth=1.5, zorder=1,
             solid_capstyle='round')
-  ax.scatter(prev, ys, s=46, facecolors='white', edgecolors='#8a97a6',
-             linewidths=1.5, zorder=2, label=prev_label)
-  ax.scatter(cur, ys, s=56, color=colors[0], zorder=3, label=cur_label)
+  # 上一期：空心白点 + 细灰描边；本期：实心主色点 + 白色描边环，
+  # 白色环把圆点从连接线里「压」出来，整体更干净利落（用户 2026-11-26：原点/线条不精致）
+  ax.scatter(prev, ys, s=50, facecolors='white', edgecolors='#a7b4c2',
+             linewidths=1.3, zorder=2, label=prev_label)
+  ax.scatter(cur, ys, s=58, color=colors[0], edgecolors='white',
+             linewidths=1.6, zorder=3, label=cur_label)
   ax.set_xlabel('工单量')
   ax.set_xlim(0, max([*cur, *prev, 1]) * 1.15)
   ax.grid(True, axis='x')
@@ -800,6 +809,40 @@ _TIME_LADDER = ('#134b70', '#2d7fb9', '#7ba7cf', '#2a9d6e', '#d98c2a', '#CB2920'
 # 档数必须与 `impact._IMPACT_LABELS` 一致：一档一色，否则 `_stacked_barh` 会循环取色、
 # 最慢一档反而拿到最冷色。自检 `test_report_spec` 钉住这条。
 _IMPACT_LADDER = ('#3561A7', '#80B2D3', '#D9F0F6', '#EC7743', '#CB2920')
+
+
+def _hex_lerp(a: str, b: str, t: float) -> str:
+  """两个 `#rrggbb` 之间按 t∈[0,1] 线性插值（纯 Python，沙箱不能 import colors）。"""
+  ar, ag, ab = int(a[1:3], 16), int(a[3:5], 16), int(a[5:7], 16)
+  br, bg, bb = int(b[1:3], 16), int(b[3:5], 16), int(b[5:7], 16)
+  r = round(ar + (br - ar) * t)
+  g = round(ag + (bg - ag) * t)
+  bl = round(ab + (bb - ab) * t)
+  return '#%02x%02x%02x' % (r, g, bl)
+
+
+def _ordered_colors(n: int, anchors=None) -> list:
+  """从冷→暖顺序色板（缺省 `_TIME_LADDER`）按 n 等分取色，用于**有序档位**直方/时段图。
+
+  整数位置直接返回锚点原文（保住 `#CB2920` 这类大写与既有色值），其余位置 RGB 插值；
+  无 matplotlib.colors 依赖，沙箱里也跑得动。
+  """
+  anchors = anchors or _TIME_LADDER
+  if n <= 0:
+    return []
+  if n == 1:
+    return [anchors[0]]
+  span = len(anchors) - 1
+  out = []
+  for i in range(n):
+    pos = i * span / (n - 1)
+    lo = int(pos)
+    if lo >= span:
+      out.append(anchors[-1])
+      continue
+    frac = pos - lo
+    out.append(anchors[lo] if frac == 0 else _hex_lerp(anchors[lo], anchors[lo + 1], frac))
+  return out
 
 
 def _stacked_barh(ax, rows: list, cols: list, matrix: list, colors: list,

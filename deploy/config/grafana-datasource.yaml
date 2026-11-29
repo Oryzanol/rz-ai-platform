@@ -1,0 +1,51 @@
+# Grafana 数据源（provisioning）—— 随容器启动自动装配，不用手点界面。
+#
+# ⚠️ **别指望"只读账号"**：本文档原先写着"用只读账号而不是 root"——**那条前提是错的**。
+#    TDengine 开源版（社区版）**不执行权限校验**：官方文档原话「授权管理仅在企业版中可用，
+#    授权语法在社区版可用，但不起作用」。实测确认：一个只授了 `READ ON dcim` 的非超管用户，
+#    照样能 `CREATE DATABASE`、能在 dcim 里建表、**能 DROP 掉生产超级表**（REST 和 native 都试了）。
+#    → 所以**任何拿到这套凭据的入口（Grafana 数据源 / taosExplorer / CLI）都是完全控制权**，
+#      保护只能靠**网络绑定 + 访问控制**，没有"只读"这一层。
+#
+# 口令不写在这个文件里：本文件**入库**（git 跟踪）。口令走 `config/grafana.env`
+# （已 gitignore + 随 rsync 同步，与 kafka-ui.env 同一套路），Grafana 在 provisioning 里展开 $VAR。
+#
+# 建号（服务器上执行一次；用户名叫 grafana 但**不是只读**，见上）：
+#   ⚠️ 账号要建在**本数据源指向的那台**实例上 —— 旧实例 `rz-tdengine` 有 grafana+root，
+#      而 `10.100.17.101` **只有 root**，不建号 Grafana 会 401。
+#   printf "CREATE USER grafana PASS '<口令>'" | \
+#     curl -s -u "root:<TAOS_PASSWORD>" -X POST http://10.100.17.101:6041/rest/sql --data-binary @-
+#   （别用 `taos` CLI：3.3.0.0 下 CLI 带口令会 Authentication failure，走 REST 才通）
+
+apiVersion: 1
+
+datasources:
+  - name: TDengine
+    type: tdengine-datasource
+    access: proxy                      # 由 Grafana 服务端代理（容器内直连，无 CORS 问题）
+    # worker 真正写入的实例（= `config/.env.production` 的 `TAOS_HOST`）。
+    # ⚠️ **别改回 `http://tdengine:6041`** —— 那是本机容器 `rz-tdengine`（compose 服务名），
+    #    2026-09-29 建、vnodes=2，是 10-13 迁移前的残留，`dcim` 库里只有廊坊B1M2 两张表且已停更。
+    #    10-13 起 worker/后端都指向 `10.100.17.101`（vnodes=32，56 张表、约 215 万行）。
+    url: http://10.100.17.101:6041
+    isDefault: false
+    editable: false
+    # ⚠️ 凭据字段名（**踩过一次，别改回去**）——插件后端二进制里认的是 Grafana 标准的
+    #    HTTP basic auth：顶层 `basicAuthUser` + `secureJsonData.basicAuthPassword`。
+    #    试过并**失败**的写法：
+    #      · `jsonData.user` + `secureJsonData.password` → 401
+    #      · `secureJsonData.user` + `secureJsonData.password` → 也 401
+    #    （`jsonData.user` 插件根本不读，实测 grep 计数 0。）
+    basicAuth: true
+    basicAuthUser: grafana
+    secureJsonData:
+      basicAuthPassword: $TDENGINE_PASSWORD
+      # 下面两个是插件**前端配置编辑器**用的那套字段（它会把 user+password 拼成 basicAuth）。
+      # 一并给出，避免"后端只认其中一套"时再来一轮。验证通过后可以删掉多余的那套。
+      user: grafana
+      password: $TDENGINE_PASSWORD
+    jsonData:
+      url: http://10.100.17.101:6041    # 插件按 REST 打 taosAdapter（同顶层 url，必须一致）
+      database: dcim                   # 默认库：空间/设备/测点的**数值**都在这
+      keepAlive: true
+      timezone: Asia/Shanghai

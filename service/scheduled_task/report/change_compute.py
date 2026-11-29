@@ -25,9 +25,9 @@ try:
   from service.scheduled_task.report.common import (
     CHART_MIN_ROWS, _add_compare, _all_ticket_nos, _bar_width, _build_scorecard,
     _counts_by_label,
-    _date_axis, _day_str, _delta_text, _dumbbell, _donut, _dots_rate,
+    _date_axis, _day_str, _delta_text, _dumbbell, _donut,
     _draw_rhythm, _draw_scorecard, _emit, _human_minutes, _int_ticks, _legend_below,
-    _level_palette,
+    _level_palette, _ordered_colors,
     _matrix_counts, _month_rhythm, _mom_attribution, _mom_top,
     _park_level_extras, _parse_accept, _pct, _pct_text, _rate_score, _scale_score,
     _stacked_barh, _timeout_tiers, _top_card, _window_trend,
@@ -132,19 +132,6 @@ def _scope(df: pd.DataFrame, window: dict, which: str = 'cur') -> tuple[pd.DataF
 
 def _day_of(series: pd.Series) -> pd.Series:
   return _day_str(pd.to_numeric(series, errors='coerce'))
-
-
-def _window_days(window: dict, which: str) -> list[str]:
-  """统计期的**完整日期轴**（含无单的日期）。
-
-  趋势图不能只画"有单的日期"：本期只有 5 天有单、上一期 7 天都有单时，两条线会按各自
-  的日期集合错位，事实化后「日期 + 上一期数值」也会错配（周末零单不是"没有这一天"）。
-  """
-  win = (window or {}).get(which) or []
-  if len(win) < 2:
-    return []
-  start, end = str(win[0])[:10], str(win[1])[:10]
-  return [d.strftime('%Y-%m-%d') for d in pd.date_range(start, end, freq='D')]
 
 
 def _type_series(df: pd.DataFrame) -> pd.Series:
@@ -421,12 +408,16 @@ def _schedule_block(df: pd.DataFrame, timing: dict, cur_types: pd.Series) -> dic
   sd = list(timing['start_delay'].values())
   sd_late_n = sum(1 for d in sd if d > 0)
 
-  # 计划 vs 实际散点：同一单两个口径都有效且 >0（线性绘制在 draw_charts）
+  # 计划 vs 实际散点：同一单两个口径都有效且 >0（线性绘制在 draw_charts）。
+  # 每点顺带记变更等级（第三元素）→ 散点按低/中/高风险分色，与第 2 章环形图同色。
+  lvl = _num(df, 'ticketType')
   scatter = []
   for i in sorted(set(timing['planned']) & set(timing['actual'])):
     p, a = timing['planned'][i], timing['actual'][i]
     if p > 0 and a > 0:
-      scatter.append([round(p, 1), round(a, 1)])
+      raw = lvl.at[i] if i in lvl.index else None
+      lv = LEVEL_LABEL.get(int(raw), '未标注') if pd.notna(raw) else '未标注'
+      scatter.append([round(p, 1), round(a, 1), lv])
 
   by_type = []
   for label in CHANGE_TYPE_LABEL.values():
@@ -679,14 +670,10 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   approve_minutes, _ = _parse_accept(cur, 'checkBeginApprove')
   open_block = _open_block(cur, window)
 
+  # 驳回单数只供 quality 块（reject_rate）使用；「流程异常」表已整块删除
+  # （撤回/退回/延期中实际从未出现，驳回也不单列，故不再单独统计）
   reject_mask = (_num(cur, 'status') == 2) | (_num(cur, 'stage') == -1)
   reject_n = int(reject_mask.sum()) if len(cur) else 0
-  exceptions = [
-    {'异常': '驳回', '单数': reject_n},
-    {'异常': '撤回', '单数': int((_num(cur, 'status') == 5).sum()) if len(cur) else 0},
-    {'异常': '退回', '单数': int((_num(cur, 'status') == 6).sum()) if len(cur) else 0},
-    {'异常': '延期中', '单数': int((_num(cur, 'status') == 9).sum()) if len(cur) else 0},
-  ]
   flow = {
     'stage': _counts_by_label(_num(cur, 'stage'), STAGE_LABEL) if 'stage' in cur.columns else [],
     'status': (_counts_by_label(_num(cur, 'status'), STATUS_LABEL)
@@ -694,7 +681,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     # 阶段/状态两张边际表数字一一对应（是同一批单的两个视角）→ 合并成一张联合表下发
     'stage_status': _stage_status_rows(cur),
     'approve': approve, 'accept': accept,
-    'exceptions': exceptions, 'open': open_block,
+    'open': open_block,
     'slowest_dept': _slowest_dept(cur, approve_minutes),
   }
 
@@ -703,9 +690,6 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   if 'companyName' not in cur.columns:
     dept = _dept_block(cur, prev, timing, cur_types, approve_minutes, total)
     flow['durations'], flow['by_level_duration'] = _flow_durations(cur, timing)
-    flow['exception_rates'] = [{'异常': r['异常'], '单数': r['单数'],
-                                '占比': _pct(r['单数'], total)}
-                               for r in exceptions]
 
   quality = {
     'approve_timeout_rate': approve['timeout_rate'],
@@ -817,7 +801,7 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   if stats.get('charts_suppressed'):
     return                                  # 样本 < CHART_MIN_ROWS：图表没有分布可言，章节用表格呈现
   colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
-  _MAIN, _CUR, _PREV = colors[0], colors[0], colors[1]
+  _CUR, _PREV = colors[0], colors[1]
   # 图 0 综合评分（雷达：本期 vs 上一期；分数见第 2 章表格）
   _draw_scorecard(stats.get('scorecard'), '00_scorecard', plt, rz_save)
 
@@ -841,8 +825,12 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   lv = stats['level']
   labels, counts = [r['label'] for r in lv], [r['count'] for r in lv]
   if len(labels) <= 6:
-    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    fig, ax = plt.subplots(figsize=(4.8, 4.4))
     _donut(ax, labels, counts, _level_palette(labels, rz_level or colors))
+    # 环形图会填满整个画布（equal aspect），版面里比同章雷达图大一圈；留白让圆环
+    # 只占画布中间约 3/4，观感与评分雷达图一致（用户 2026-11-26 要求「改小」）
+    ax.set_xlim(-1.3, 1.3)
+    ax.set_ylim(-1.3, 1.3)
   else:
     fig, ax = plt.subplots()
     ax.bar(labels, counts, width=_bar_width(len(labels)),
@@ -882,54 +870,9 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     _legend_below(ax)
     _emit(fig, '04_park_level', plt, rz_save)
 
-  # 图 5 各变更类型：上一期总量 → 逐类型增减 → 本期总量（瀑布分解）
-  # 原为哑铃图，与图 12「各部门变更单量」同型、在单园区周报里相邻出现（用户 2026-10-30 要求换型）。
-  # 表格只有「本期/上一期/占比」三个静态数，读不出**增量由哪类贡献**，这张图补的正是这点。
-  tr = stats['change_type']['rows']
-  total_n = int(stats.get('total') or 0)
-  prev_n = int(stats.get('prev_total') or 0)
-  if tr:
-    steps = [{'label': r['label'], 'delta': int(r['count']) - int(r['prev'])}
-             for r in tr]
-    residual = total_n - prev_n - sum(s['delta'] for s in steps)
-    if residual:                # 上一期有「未标注」而本期没有：补一步，桥接才闭合
-      steps.append({'label': _UNKNOWN, 'delta': residual})
-    labels = (['上一期'] if prev_n else []) + [s['label'] for s in steps] + ['本期']
-    fig, ax = plt.subplots(figsize=(8.2, 4.8))
-    bar_h = _bar_width(len(labels))
-    base = prev_n
-    if prev_n:
-      ax.barh(0, prev_n, height=bar_h, color=colors[0], edgecolor='white',
-              linewidth=0.8)
-    start_i = 1 if prev_n else 0
-    for i, s in enumerate(steps, start=start_i):
-      d = s['delta']
-      # 增减步统一用中蓝：方向由「落在连接线左/右」表达，不按好坏上色
-      # （单量增长只是规模扩大，不是恶化，2026-10-30 用户口径）
-      ax.barh(i, abs(d), left=(base if d >= 0 else base + d), height=bar_h,
-              color=colors[3], edgecolor='white', linewidth=0.8)
-      if prev_n or i > start_i:           # 楼层连接线：上一步终点高度连到本步
-        ax.plot([base, base], [i - 1, i], color=colors[5], linewidth=1,
-                linestyle='--', zorder=1)
-      base += d
-    ax.plot([base, base], [start_i + len(steps) - 1, start_i + len(steps)],
-            color=colors[5], linewidth=1, linestyle='--', zorder=1)
-    ax.barh(len(labels) - 1, total_n, height=bar_h, color=colors[0],
-            edgecolor='white', linewidth=0.8)
-    ax.set_yticks(range(len(labels)))
-    ax.set_yticklabels(labels)
-    ax.invert_yaxis()
-    ax.set_xlabel('变更单量')
-    ax.set_xlim(0, max(total_n, prev_n, 1) * 1.08)
-    ax.grid(True, axis='x')
-    ax.grid(False, axis='y')
-    _int_ticks(ax, 'x')
-    from matplotlib.patches import Patch
-    handles = [Patch(facecolor=colors[0], label='合计'),
-               Patch(facecolor=colors[3], label='逐类型增减')]
-    _legend_below(ax, ncol=2, handles=handles,
-                  labels=[h.get_label() for h in handles])
-    _emit(fig, '05_change_type', plt, rz_save)
+  # 图 5「各变更类型单量环比变化分解」瀑布图已删（用户 2026-11-26：只有 3 类、
+  # 与相邻类型表重复，增量已在类型表「环比增减」列里直接给出）
+  #
 
   # 当前阶段分布不再出图（用户 2026-10-29：这张图没必要），第 8 章只留阶段/状态表。
 
@@ -937,7 +880,7 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   hist = stats['flow']['approve']['hist']
   fig, ax = plt.subplots()
   ax.bar(hist['labels'], hist['counts'], width=_bar_width(len(hist['labels'])),
-         color=_MAIN)
+         color=_ordered_colors(len(hist['labels'])), edgecolor='white', linewidth=0.8)
   ax.set_xlabel('审批时长'), ax.set_ylabel('变更单量')
   ax.set_xticks(range(len(hist['labels'])))
   ax.set_xticklabels(hist['labels'], rotation=30, ha='right')
@@ -948,7 +891,7 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   dh = stats['schedule']['delay_hist']
   fig, ax = plt.subplots()
   ax.bar([r['档位'] for r in dh], [r['单数'] for r in dh], width=_bar_width(len(dh)),
-         color=_MAIN)
+         color=_ordered_colors(len(dh)), edgecolor='white', linewidth=0.8)
   ax.set_xlabel('完成时间相对计划结束'), ax.set_ylabel('变更单量')
   ax.set_xticks(range(len(dh)))
   ax.set_xticklabels([r['档位'] for r in dh], rotation=30, ha='right')
@@ -962,6 +905,11 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     xs = [p[0] / 60.0 for p in pts]
     ys = [p[1] / 60.0 for p in pts]
     hi = max(max(xs), max(ys)) * 1.05
+    # 按变更等级分组：同一等级同色，颜色与第 2 章「变更等级分布」环形图一致
+    lv_order = [v for v in LEVEL_LABEL.values()] + ['未标注']
+    lv_of = lambda p: p[2] if len(p) > 2 else '未标注'
+    present = [v for v in lv_order if any(lv_of(p) == v for p in pts)]
+    lv_color = dict(zip(present, _level_palette(present, rz_level or colors)))
     # 画布用**默认 8.2×5.2**（与其余图同基准）。2026-10-29 用户先问「为什么是扁的」、
     # 于是改成方形 + `set_aspect('equal')` 让对角线正好 45°；当天又反馈「太方了」并要求
     # 「恢复到之前样子」→ 回宽画布。注意 `set_aspect('equal')` 与 tight bbox 一起用，
@@ -969,24 +917,38 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     # 参考线仍画 [0, hi] 对角线，只是视觉角度不再是 45°（正文从未宣称是 45°）。
     fig, ax = plt.subplots()
     ax.plot([0, hi], [0, hi], linestyle='--', linewidth=1.0, color='#9aa7b4',
-            label='计划＝实际')
-    ax.scatter(xs, ys, s=26, alpha=0.65, color=_MAIN, edgecolors='white', linewidths=0.5,
-               label='变更单')
+            label='计划＝实际', zorder=1)
+    for lv in present:
+      gx = [p[0] / 60.0 for p in pts if lv_of(p) == lv]
+      gy = [p[1] / 60.0 for p in pts if lv_of(p) == lv]
+      if gx:
+        ax.scatter(gx, gy, s=30, alpha=0.72, color=lv_color[lv],
+                   edgecolors='white', linewidths=0.6, label=lv, zorder=3)
     ticks = _duration_ticks(hi)
     ax.set_xlim(0, hi), ax.set_ylim(0, hi)
     ax.set_xticks(ticks), ax.set_yticks(ticks)
     ax.set_xticklabels([_human_minutes(t * 60) for t in ticks], rotation=30, ha='right')
     ax.set_yticklabels([_human_minutes(t * 60) for t in ticks])
     ax.set_xlabel('计划实施时长'), ax.set_ylabel('实际实施时长')
-    _legend_below(ax, ncol=2, y=-0.18)           # x 刻度 30° 斜写，图例要让出这块高度
+    ax.grid(True, axis='both')
+    _legend_below(ax, ncol=min(len(present) + 1, 4), y=-0.18)   # 含对角线在内，最多 4 列
     _emit(fig, '11_plan_actual', plt, rz_save)
 
-  # 图 10 各园区按时完成率（点线图，离 100% 的差距直接可见；率低的在上）
+  # 图 10 各园区按时完成率（横向条形图，0–100%；100% 参考线保留，率低的在上）
+  # 原为点线图（`_dots_rate`），用户 2026-11-26 要求换掉；横向条形更直白。
   bp = [r for r in stats['schedule']['by_park'] if r['按时率'] is not None]
   if bp:
-    bp = sorted(bp, key=lambda r: r['按时率'])
+    bp = sorted(bp, key=lambda r: r['按时率'], reverse=True)   # 反向：率最低的排在最上面
+    # 园区按时率无顺序语义，统一单色、靠条形长度区分即可（用户 2026-11-27：各园区不同色显刻意）
     fig, ax = plt.subplots(figsize=(8.4, max(2.6, 0.45 * len(bp) + 1.2)))
-    _dots_rate(ax, [r['园区'] for r in bp], [r['按时率'] for r in bp], colors)
+    ax.barh([r['园区'] for r in bp], [r['按时率'] for r in bp],
+            height=_bar_width(len(bp)), color=_CUR,
+            edgecolor='white', linewidth=0.8)
+    ax.axvline(100, color='#8a97a6', linewidth=1, linestyle='--', zorder=1)
+    ax.set_xlim(0, 100)
+    ax.set_xlabel('按时率（%）')
+    ax.grid(True, axis='x')
+    ax.grid(False, axis='y')
     _emit(fig, '09_on_time_by_park', plt, rz_save)
 
   # 图 11 各园区 × 专业构成（横向堆叠条；单园区或单专业时不出）

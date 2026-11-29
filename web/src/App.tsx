@@ -20,6 +20,7 @@ import CompliancePage from './pages/CompliancePage';
 import OpsPage from './pages/OpsPage';
 import ChangeNoticePage from './pages/ChangeNoticePage';
 import IncidentStatsPage from './pages/IncidentStatsPage';
+import ChangeForecastPage from './pages/ChangeForecastPage';
 import SettingsPage from './pages/SettingsPage';
 import AdminLayout from './pages/admin/AdminLayout';
 import UsersPage from './pages/admin/UsersPage';
@@ -86,6 +87,9 @@ export default function App() {
           } />
           <Route path="/ops/incident-stats" element={
             <ProtectedRoute requirePerm="ai:agent"><IncidentStatsPage /></ProtectedRoute>
+          } />
+          <Route path="/ops/change-forecast" element={
+            <ProtectedRoute requirePerm="ai:agent"><ChangeForecastPage /></ProtectedRoute>
           } />
 
           <Route path="/permission" element={

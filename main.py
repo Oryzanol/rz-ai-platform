@@ -142,6 +142,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
       logger.warning('每日变更统计预设初始化失败（不影响启动）: %s', e)
 
+    # 变更预报预设（`change_forecast__`，默认关：CHANGE_FORECAST_ENABLED=false 时返回空）
+    try:
+      from service.scheduled_task.change_forecast.presets import ensure_change_forecast_presets
+      fkeys = await ensure_change_forecast_presets()
+      if fkeys:
+        logger.info('变更预报预设就绪: %s', fkeys)
+    except Exception as e:
+      logger.warning('变更预报预设初始化失败（不影响启动）: %s', e)
+
     try:
       from service.scheduled_task.scheduler import start as scheduled_start
       await scheduled_start()

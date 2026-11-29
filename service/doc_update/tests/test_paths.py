@@ -92,10 +92,13 @@ def test_langfang_depts_cover_all_monthly_items():
 def test_other_parks_pins():
   """平湖/佛山/重庆/惠州按业务文档逐条钉：只钉月度项、首段自带体系目录、无期号容器。"""
   expect = {i.seq for i in MONTHLY_ITEMS}
-  depts = {'平湖': {'A1', 'A2'}, '佛山': {'A1', 'A2'},
+  depts = {'平湖': {'A1', 'A2', 'B1M1', 'B1M3M4'}, '佛山': {'A1', 'A2'},
            '重庆': {'A1', 'A2'}, '惠州': {'A2'}}
-  # 实测根目录名带前缀的部门（重庆 A2 是 `1、重庆-A2-…`，2026-11-18 探针确认）
-  head_override = {('重庆', 'A2'): '1、重庆-A2-数据中心运维管理体系'}
+  # 根目录名与 `_park_head` 拼不出来的部门：重庆 A2 带 `1、` 前缀（2026-11-18 探针确认）；
+  # 平湖 B 区体系目录是 `平湖-B1(M1M2)/B1(M3M4)`（半角括号，非 `B1M1/B1M3M4`）
+  head_override = {('重庆', 'A2'): '1、重庆-A2-数据中心运维管理体系',
+                   ('平湖', 'B1M1'): '平湖-B1(M1M2)-数据中心运维管理体系',
+                   ('平湖', 'B1M3M4'): '平湖-B1(M3M4)-数据中心运维管理体系'}
   for (park, dept), items in paths._OTHER_PARK_DEPTS.items():
     assert dept in depts[park], f'{park}/{dept} 不在已配清单'
     assert items, f'{park}/{dept} 一条都没钉'
@@ -118,10 +121,17 @@ def test_other_parks_pins():
   assert last('重庆', 'A1', 13) == '2.2运行管理'
   assert last('惠州', 'A2', 22) == '2.3.4.6润泽科技-惠州-A2-值班巡检记录表（部长 工程师 班长）'
   assert last('惠州', 'A2', 20) == '2.3.3交接班管理'
+  # 平湖 B 区（业务副本确认）：B1M1 29 钉共用父 4.1.5、15 是混用括号；B1M3M4 各年份目录钉父
+  assert last('平湖', 'B1M1', 15) == 'B1(M1M2）应急卡登记'
+  assert last('平湖', 'B1M1', 29) == '4.1.5隐患排查治理'
+  assert last('平湖', 'B1M1', 23) == '2.8运维工具管理'
+  assert last('平湖', 'B1M3M4', 29) == '供配电隐患记录排查'
+  assert last('平湖', 'B1M3M4', 34) == '6.3人员工时管理'
 
   # 业务文档标「无」的项不配：这些 seq 必须缺席（继续走启发式）
   for park, dept in (('佛山', 'A1'), ('佛山', 'A2'), ('重庆', 'A1'),
-                     ('重庆', 'A2'), ('惠州', 'A2')):
+                     ('重庆', 'A2'), ('惠州', 'A2'),
+                     ('平湖', 'B1M1'), ('平湖', 'B1M3M4')):
     assert 19 not in paths.configured('', park, dept), f'{park}/{dept} seq19 文档为「无」'
   assert 28 not in paths.configured('', '重庆', 'A1'), '重庆 A1 seq28 文档为「无」'
 

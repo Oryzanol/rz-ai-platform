@@ -3,6 +3,7 @@
 from io import BytesIO
 import base64
 import httpx
+import logging
 import random
 import uuid
 from fastapi import APIRouter, Request, HTTPException
@@ -17,6 +18,7 @@ from config.settings import settings
 from config.redis_conn import redis_manager
 
 router = APIRouter(prefix='/auth')
+logger = logging.getLogger(__name__)
 
 
 def _inject_agent_enabled(user_info: dict) -> dict:
@@ -138,6 +140,69 @@ def _validate_captcha(body):
   return None
 
 
+# ==================== 登录失败计数（验证码按需触发） ====================
+
+# 同一账号在窗口内密码/账号错误达到阈值后，登录才要求验证码；成功登录清零。
+_LOGIN_FAIL_PREFIX = 'login_fail:'
+_CREDENTIAL_ERROR_MARKERS = ('密码错误', '未注册', '账号或密码')
+
+
+def _fail_key(account: str) -> str:
+  return redis_manager.key(f'{_LOGIN_FAIL_PREFIX}{account}')
+
+
+def _read_fail_count(account: str) -> int:
+  try:
+    return int(redis_manager.client.get(_fail_key(account)) or 0)
+  except Exception as e:
+    logger.warning('读取登录失败计数失败: %s', e)
+    return 0
+
+
+def _bump_fail_count(account: str) -> int:
+  try:
+    key = _fail_key(account)
+    n = int(redis_manager.client.incr(key))
+    redis_manager.client.expire(key, settings.LOGIN_CAPTCHA_WINDOW_SECONDS)
+    return n
+  except Exception as e:
+    logger.warning('累加登录失败计数失败: %s', e)
+    return 0
+
+
+def _clear_fail_count(account: str) -> None:
+  try:
+    redis_manager.client.delete(_fail_key(account))
+  except Exception as e:
+    logger.warning('清空登录失败计数失败: %s', e)
+
+
+def _login_error(message: str, remaining: int) -> dict:
+  """结构化登录错误：remaining<=0 时前端展开验证码。"""
+  remaining = max(remaining, 0)
+  if remaining <= 0:
+    return {
+      'code': 'captcha_required',
+      'message': '账号或密码错误，请填写验证码后重试',
+      'remaining': 0,
+    }
+  return {'code': 'login_failed', 'message': message, 'remaining': remaining}
+
+
+async def _require_login_captcha(body) -> None:
+  """条件验证码：校验失败统一成 code=captcha_required，前端据此展开验证码区。"""
+  try:
+    verify = _validate_captcha(body)
+    if verify:
+      await verify
+  except HTTPException as e:
+    raise HTTPException(400, {
+      'code': 'captcha_required',
+      'message': str(e.detail),
+      'remaining': 0,
+    })
+
+
 # ==================== 请求/响应模型 ====================
 
 class LoginRequest(BaseModel):
@@ -197,18 +262,27 @@ class ApplyRoleRequest(BaseModel):
 
 @router.post('/login')
 async def login(body: LoginRequest, request: Request):
-  verify = _validate_captcha(body)
-  if verify: await verify
+  account = body.phone
+  # 失败次数达到阈值才要求验证码；先过验证码再校验密码
+  if _read_fail_count(account) >= settings.LOGIN_CAPTCHA_THRESHOLD:
+    await _require_login_captcha(body)
   ip = request.client.host if request.client else ''
   try:
     result = await auth_service.login(body.phone, body.password, ip)
-    result['user'] = _inject_agent_enabled(result['user'])
-    return {
-      'ok': True,
-      'data': result,
-    }
   except ValueError as e:
-    raise HTTPException(400, str(e))
+    msg = str(e)
+    if any(m in msg for m in _CREDENTIAL_ERROR_MARKERS):
+      n = _bump_fail_count(account)
+      if n:
+        raise HTTPException(
+          400, _login_error(msg, settings.LOGIN_CAPTCHA_THRESHOLD - n))
+    raise HTTPException(400, msg)
+  _clear_fail_count(account)
+  result['user'] = _inject_agent_enabled(result['user'])
+  return {
+    'ok': True,
+    'data': result,
+  }
 
 
 class MgmtLoginRequest(BaseModel):
@@ -224,15 +298,26 @@ async def mgmt_login(body: MgmtLoginRequest, request: Request):
   """综合管理平台账号登录（SSO）：mgmt 账号+密码 → 建/合并 rz 用户 → 发 JWT。"""
   if not settings.MGMT_SSO_ENABLED:
     raise HTTPException(403, '综合管理平台登录未开启')
-  verify = _validate_captcha(body)
-  if verify: await verify
+  account = body.username.strip()
+  # 失败次数达到阈值才要求验证码
+  if _read_fail_count(account) >= settings.LOGIN_CAPTCHA_THRESHOLD:
+    await _require_login_captcha(body)
   ip = request.client.host if request.client else ''
   try:
-    result = await auth_service.mgmt_login(body.username.strip(), body.password, ip)
-    result['user'] = _inject_agent_enabled(result['user'])
-    return {'ok': True, 'data': result}
-  except (mgmt_http.MgmtError, ValueError) as e:
+    result = await auth_service.mgmt_login(account, body.password, ip)
+  except mgmt_http.MgmtError as e:
+    msg = str(e)
+    if any(m in msg for m in _CREDENTIAL_ERROR_MARKERS):
+      n = _bump_fail_count(account)
+      if n:
+        raise HTTPException(
+          400, _login_error(msg, settings.LOGIN_CAPTCHA_THRESHOLD - n))
+    raise HTTPException(400, msg)
+  except ValueError as e:
     raise HTTPException(400, str(e))
+  _clear_fail_count(account)
+  result['user'] = _inject_agent_enabled(result['user'])
+  return {'ok': True, 'data': result}
 
 
 @router.post('/register')

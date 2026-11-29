@@ -1054,8 +1054,13 @@ async def get_infrared_quality_tasks(
   request: Request,
   dept_id: str = Query('', description='部门 id；空 = 用第一个可用部门'),
   refresh: bool = Query(False, description='绕过任务列表缓存'),
+  include_tasks: bool = Query(True, description='是否拉取任务列表（走上游）；卡片初次加载传 false'),
 ):
-  """部门任务列表 × 已检测状态（不含明细行）。"""
+  """部门任务列表 × 已检测状态（不含明细行）。
+
+  `include_tasks=false` 只回 Mongo 侧的部门 / 已检测计数 / 进度 / 最近一次 run，
+  不碰 mgmt 任务列表接口 —— 卡片首屏用它，点开看板再拉全量。
+  """
   from service.doc_update import depts as doc_depts
   from service.infrared_quality import fetch, state, store
 
@@ -1067,7 +1072,7 @@ async def get_infrared_quality_tasks(
 
   columns = await doc_depts.dept_columns()
   if not dept_id:
-    if not any(c.get('dept_id') for c in columns):
+    if include_tasks and not any(c.get('dept_id') for c in columns):
       # 首次使用：解析部门 id（逐公司一次，结果落 Mongo 缓存）
       await doc_depts.ensure_registry()
       columns = await doc_depts.dept_columns()
@@ -1078,17 +1083,19 @@ async def get_infrared_quality_tasks(
   checked: dict[str, dict] = {}
   tasks: list[dict] = []
   if dept:
-    try:
-      rows = await fetch.list_tasks(dept_id, refresh=refresh)
-    except Exception as e:  # noqa: BLE001  接口抖动不该让页面整个打不开
-      import logging
-      logging.getLogger(__name__).warning('红外任务列表获取失败: %s', e)
-      rows = []
+    # 已检测状态走 Mongo，两条路径都要算（最近一次 run 的计数靠它重算）
     checked = {c['task_id']: c for c in await store.list_checked(dept_id)}
-    for t in rows:
-      tid = str(t.get('inspectionTaskId') or t.get('taskId') or '')
-      tasks.append(_ir_task_payload(t, checked.get(tid)))
-    tasks.sort(key=lambda t: t['end_time'] or t['start_time'] or 0, reverse=True)
+    if include_tasks:
+      try:
+        rows = await fetch.list_tasks(dept_id, refresh=refresh)
+      except Exception as e:  # noqa: BLE001  接口抖动不该让页面整个打不开
+        import logging
+        logging.getLogger(__name__).warning('红外任务列表获取失败: %s', e)
+        rows = []
+      for t in rows:
+        tid = str(t.get('inspectionTaskId') or t.get('taskId') or '')
+        tasks.append(_ir_task_payload(t, checked.get(tid)))
+      tasks.sort(key=lambda t: t['end_time'] or t['start_time'] or 0, reverse=True)
 
   latest = await store.latest_run(dept_id) if dept_id else None
   if latest:
@@ -1469,6 +1476,79 @@ async def export_change_notices(
   data = await asyncio.to_thread(
     notice_xlsx.to_bytes, rows, groups, '变更统计明细', window['label'], page=True)
   name = f'变更统计_{window["key"]}{"_" + park_name if park_name else ""}.xlsx'
+  return Response(
+    data, media_type=_XLSX_MEDIA,
+    headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}"},
+  )
+
+
+@router.get('/change-forecast')
+@require_permission('ai:agent')
+async def get_change_forecast(
+  request: Request,
+  date: str = Query('', description='YYYY-MM-DD（空 = 最新一期快照）'),
+):
+  """页面用：读「未来 N 天计划变更」快照（页面只读快照，不在打开时实时查 mgmt）。
+
+  快照由每小时预设刷新、每天 19:00 刷新并推送（推送只取「明天」子集）。无快照时 `data=null` + 说明。
+  """
+  from service.scheduled_task.change_forecast import store as forecast_store
+
+  data = await forecast_store.get(date.strip()) if date.strip() else await forecast_store.latest()
+  if not data:
+    return {'ok': True, 'data': None,
+            'note': '暂无快照，请等待每小时刷新或每日19点推送后查看'}
+  return {'ok': True, 'data': data}
+
+
+@router.post('/change-forecast/generate')
+@require_permission('ai:agent')
+async def generate_change_forecast(
+  request: Request,
+  date: str = Query('', description='窗口起始日 YYYY-MM-DD（空 = 今天）'),
+):
+  """「立即生成」：实时查 mgmt 生成「未来 N 天」变更快照（只落库、不推送）。"""
+  from service.scheduled_task.change_forecast import service as forecast_service
+  from service.scheduled_task.change_forecast import workflow as forecast_workflow
+
+  day = date.strip()
+  now = forecast_service.anchor_now(day)
+  if day and now is None:
+    raise HTTPException(400, f'日期格式非法（应为 YYYY-MM-DD）：{day}')
+  try:
+    data = await forecast_workflow.generate_snapshot(now)
+  except Exception as e:  # noqa: BLE001 — 取数失败明确回报，不返回误导性空快照
+    raise HTTPException(502, f'生成失败：{type(e).__name__}: {str(e)[:200]}')
+  return {'ok': True, 'data': data}
+
+
+@router.get('/change-forecast/export')
+@require_permission('ai:agent')
+async def export_change_forecast(
+  request: Request,
+  date: str = Query('', description='快照窗口起始日 YYYY-MM-DD（空 = 最新一期快照）'),
+  day: str = Query('', description='按天导出：YYYY-MM-DD（空 = 导出整窗）'),
+):
+  """页面「导出 Excel」：按园区 → 数据中心分组；传 day 时只导出「计划窗口覆盖该天」的子集。
+
+  两张 sheet：明细 8 列 + 「类型一览」（只列维护名称，按变更类型着色）。
+  """
+  from service.scheduled_task.change_forecast import service as forecast_service
+  from service.scheduled_task.change_forecast import store as forecast_store
+  from service.scheduled_task.change_forecast import xlsx as forecast_xlsx
+
+  snap = await (forecast_store.get(date.strip()) if date.strip() else forecast_store.latest())
+  if not snap:
+    raise HTTPException(404, '暂无快照，请先生成')
+  day = day.strip()
+  if day:
+    try:
+      snap = forecast_service.filter_day(snap, day)
+    except ValueError:
+      raise HTTPException(400, f'日期格式非法（应为 YYYY-MM-DD）：{day}')
+  data = await asyncio.to_thread(forecast_xlsx.to_bytes, snap)
+  stem = day or snap.get('start_date') or snap.get('date') or ''
+  name = f'变更预报_{stem}.xlsx'
   return Response(
     data, media_type=_XLSX_MEDIA,
     headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}"},

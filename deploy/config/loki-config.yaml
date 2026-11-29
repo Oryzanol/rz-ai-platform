@@ -1,0 +1,35 @@
+# Loki 日志聚合配置
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+
+common:
+  path_prefix: /loki
+  ring:
+    instance_addr: 0.0.0.0
+    kvstore:
+      store: inmemory
+  replication_factor: 1
+
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+storage_config:
+  filesystem:
+    directory: /loki
+
+limits_config:
+  allow_structured_metadata: false
+  volume_enabled: true
+  retention_period: 168h  # 日志保留 7 天
+
+compactor:
+  working_directory: /loki/compactor

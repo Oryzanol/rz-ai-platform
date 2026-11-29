@@ -50,6 +50,7 @@ _ALIASES = {
   '计划开始时间': 'pstart', '预计开始时间': 'pstart',
   '计划结束时间': 'pend', '预计完成时间': 'pend', '预计结束时间': 'pend',
   '开始时间': 'astart', '结束时间': 'aend',
+  '实际开始时间': 'astart', '实际结束时间': 'aend', '完成时间': 'aend',
   '变更描述': 'reason', '变更开始描述': 'reason', '操作原因': 'reason',
   '原由': 'reason', '变更原因': 'reason',
   '进展情况': 'progress', '进度': 'progress',
@@ -77,11 +78,17 @@ _HINT_RE = re.compile(r'时间|描述|负责人|联系人|地点|位置|内容|�
 # 负责人字段清洗：先合并「秦   昊」这类大字间距，再按分隔符切，剥掉前缀标签与电话/工号。
 # 现场把电话、姓名、多个负责人标签堆在同一字段里，故要能从中只挑出姓名。
 _CJK_GAP = re.compile(r'(?<=[\u4e00-\u9fa5])[\s\u00a0]{2,}(?=[\u4e00-\u9fa5])')
-_NAME_SEP = re.compile(r'[、，,；;|/\\\s\t\n：:（）()【】\[\]]+')
+# 分隔符：顿号/逗号/分号/斜杠/空白/冒号/括号，**外加现场用来连接多个姓名的符号**
+# （`.` `+` `&` `~` 及全角变体）。这些连接符原先漏在分隔符外，会被 `_DIGIT_PUNCT` 直接删掉，
+# 把「张坤.王泽涵.朱涵涛」粘成一个 8 字假姓名。`·`（少数民族名中的圆点）绝不能进这里。
+_NAME_SEP = re.compile(r'[、，,；;|/\\\s：:（）()【】\[\].+&~～＆＋。]+')
 _LABEL_PREFIX = re.compile(
   r'^(?:现场负责人|变更负责人|相关负责人|值班工程师|现场联系人|联系方式|'
   r'负责人|联系人|工程师|电话|手机|值班|人员|姓名)+')
-_NAME_OK = re.compile(r'^[\u4e00-\u9fa5·]{2,8}$')
+# 普通姓名 2~4 汉字；带「·」的少数民族姓名可更长（各段 2~6）。
+# 上限收紧：像「张坤王泽涵朱涵涛」这种粘连体超过 4 字直接判非法 → 交给模型兜底，不再当假姓名。
+_NAME_PLAIN = re.compile(r'^[\u4e00-\u9fa5]{2,4}$')
+_NAME_ETHNIC = re.compile(r'^[\u4e00-\u9fa5]{2,6}·[\u4e00-\u9fa5]{2,6}$')
 _DIGIT_PUNCT = re.compile(r'[\d\-—+_.]+')
 
 _DT_CN = re.compile(
@@ -142,7 +149,7 @@ def _classify_line(line: str) -> tuple[str, str, str]:
   """→ `('field', key, value)` / `('unknown', label, value)` / `('cont', '', text)` /
   `('skip', '', '')`。
 
-  `unknown` = 未登记但带语义提示词的标签（如 `实际开始时间`）→ 交给模型兜底，
+  `unknown` = 未登记但带语义提示词的标签（如 `变更完成描述`）→ 交给模型兜底，
   **不并入上一条字段**（原先会污染「现场负责人」）。
   """
   m = _BRACKET_FIELD.match(line)
@@ -215,6 +222,28 @@ def _extract_fields(norm: str) -> tuple[dict[str, str], list[str]]:
   return fields, unknown
 
 
+_CJK_CHAR = re.compile(r'[\u4e00-\u9fa5]')
+
+
+def _merge_name_gaps(text: str) -> str:
+  """大空格按语境处理：两侧都是单字才并（`秦   昊` → `秦昊`，姓名内部字间距）；
+  其余（如 `赵磊   韩利扬`）替换成普通空格，交给 `_NAME_SEP` 拆成两个姓名。"""
+  out: list[str] = []
+  pos = 0
+  for m in _CJK_GAP.finditer(text):
+    left = m.start()
+    while left > 0 and _CJK_CHAR.match(text[left - 1]):
+      left -= 1
+    right = m.end()
+    while right < len(text) and _CJK_CHAR.match(text[right]):
+      right += 1
+    out.append(text[pos:m.start()])
+    out.append('' if (m.start() - left == 1 and right - m.end() == 1) else ' ')
+    pos = m.end()
+  out.append(text[pos:])
+  return ''.join(out)
+
+
 def contact_names(value: str) -> list[str]:
   """负责人字段 → 姓名列表（去重）。剥号码/工号/标签前缀，认不出就返回 []。
 
@@ -222,11 +251,13 @@ def contact_names(value: str) -> list[str]:
   → `['朱传佳', '秦昊']`。
   """
   names: list[str] = []
-  text = _CJK_GAP.sub('', value or '')
+  text = _merge_name_gaps(value or '')
   for part in _NAME_SEP.split(text):
     name = _LABEL_PREFIX.sub('', part.strip())
     name = _DIGIT_PUNCT.sub('', name).strip()
-    if _NAME_OK.match(name) and name not in names:
+    if not name:
+      continue
+    if (_NAME_PLAIN.match(name) or _NAME_ETHNIC.match(name)) and name not in names:
       names.append(name)
   return names
 

@@ -1,0 +1,28 @@
+web/node_modules
+web/dist
+web/.vite
+.git
+.gitignore
+.env
+.env.*
+*.md
+debug_mineru_output
+deploy/scripts
+
+# ── 运行期数据：绝不能进构建上下文 ──
+# 构建上下文是**仓库根**，而这些目录是运行期产物：GB 级、且里面有**容器以 root 创建**的文件
+# （LibreOffice profile 的 `.cache` 就在 data/analysis/<会话>/agent-video/<任务>/pdf/ 下）。
+# 宿主用户读不了 root-only 文件 → `docker build` 直接报 permission denied（实测事故），
+# 而且每次都白传几个 G。
+#
+# ⚠️ 注意**不要**写成 `data`：`data/sparse_vocab_group_default.pkl`（BM25 稀疏向量词表，
+#   运行期检索必需，且被 .gitignore 忽略、不在 git 里）要靠 `COPY . /app` 进镜像，
+#   排掉整个 data 会让线上缺词表。只排运行期数据子目录。
+data/analysis
+logs
+uploads
+embedded
+videos
+.venv
+__pycache__
+.DS_Store

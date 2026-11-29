@@ -393,6 +393,77 @@ export function changeNoticeExportUrl(params: { date?: string; park?: string } =
   return `/scheduled-tasks/change-notices/export${qs ? `?${qs}` : ''}`;
 }
 
+// ==================== 变更预报（未来 N 天计划变更 · 只读快照）====================
+// 查综合管理平台变更单，筛「实施期/等待期且计划窗口与未来 N 天（默认 7）有交集」的变更，
+// 按园区→数据中心。页面只读快照；快照由每小时预设刷新、每天 19:00 刷新并推送飞书群（推送只取明天）。
+
+export interface ChangeForecastItem {
+  ticketNo: string;
+  projectName: string;
+  modifyType: string;
+  level: string;
+  stage: string;
+  specialty: string;
+  scheduledStart: string;
+  scheduledEnd: string;
+}
+
+export interface ChangeForecastDc {
+  dc: string;
+  total: number;
+  items: ChangeForecastItem[];
+}
+
+export interface ChangeForecastPark {
+  park: string;
+  total: number;
+  dcs: ChangeForecastDc[];
+}
+
+export interface ChangeForecastSnapshot {
+  date: string;
+  start_date: string;
+  end_date: string;
+  label: string;
+  days?: number;
+  generated_at: string;
+  total: number;
+  truncated: boolean;
+  parks: ChangeForecastPark[];
+}
+
+export interface ChangeForecastResponse {
+  data: ChangeForecastSnapshot | null;
+  note?: string;
+}
+
+/** 读快照（`date` 空 = 最新一期）。无快照时 `data=null` + `note`。 */
+export async function getChangeForecast(date = ''): Promise<ChangeForecastResponse> {
+  const resp = await client.get('/scheduled-tasks/change-forecast', {
+    ...(date ? { params: { date } } : {}),
+  });
+  return { data: resp.data.data as ChangeForecastSnapshot | null, note: resp.data.note };
+}
+
+/** 「立即生成」：实时查 mgmt 生成快照（只落库、不推送）。`date` = 窗口起始日，空 = 今天。 */
+export async function generateChangeForecast(date = ''): Promise<ChangeForecastSnapshot> {
+  const resp = await client.post('/scheduled-tasks/change-forecast/generate', {}, {
+    timeout: 120000,
+    ...(date ? { params: { date } } : {}),
+  });
+  return resp.data.data as ChangeForecastSnapshot;
+}
+
+/** 导出 Excel 地址（给 `downloadArtifact` 直接使用，**不带** `/api/v1` 前缀）。
+ *  `day` 非空时只导出「计划窗口覆盖该天」的子集；空则导出整窗。 */
+export function changeForecastExportUrl(date = '', day = ''): string {
+  const params = new URLSearchParams();
+  if (date) params.set('date', date);
+  if (day) params.set('day', day);
+  const qs = params.toString();
+  return `/scheduled-tasks/change-forecast/export${qs ? `?${qs}` : ''}`;
+}
+
 // ==================== 文档更新检查（月度快照 · 共享只读）====================
 
 export type DocUpdateStatus =
@@ -700,10 +771,10 @@ export interface InfraredQualityOverview {
 }
 
 export async function getInfraredQualityTasks(
-  deptId = '', refresh = false,
+  deptId = '', refresh = false, includeTasks = true,
 ): Promise<InfraredQualityOverview> {
   const resp = await client.get('/scheduled-tasks/infrared-quality/tasks', {
-    params: { dept_id: deptId, refresh },
+    params: { dept_id: deptId, refresh, include_tasks: includeTasks },
   });
   return resp.data.data as InfraredQualityOverview;
 }

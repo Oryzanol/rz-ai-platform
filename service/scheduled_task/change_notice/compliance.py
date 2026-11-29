@@ -26,7 +26,6 @@ Verdict = Optional[bool]   # True 合规 / False 不合规 / None 无法判定
 @dataclass(frozen=True)
 class Cfg:
   late_grace_minutes: int = 0        # 规则① 宽限（计划开始后多少分钟内发仍算合规）
-  completion_diff_minutes: int = 30  # 规则③ 完成通知与实际完成的允许偏差
   tz: ZoneInfo = _TZ
 
 
@@ -85,23 +84,39 @@ def _missing_start(event: dict, cfg: Cfg) -> tuple[Verdict, str]:
   return False, '当日未发送变更开始通知'
 
 
-def _completion_mismatch(event: dict, cfg: Cfg) -> tuple[Verdict, str]:
-  """③ 完成通知发送时间与实际完成时间不符（差值超过阈值）。"""
+_END_NOTICE_HOUR = 19   # 规则③ 当日结束通知截止时刻（含 19:00 整点，相等算合规）
+
+
+def _end_notice_deadline(event: dict, cfg: Cfg) -> tuple[Verdict, str]:
+  """③ 当日 19:00 前未发送变更结束通知（未结束/进行中也判不合规）。
+
+  「当日」＝飞书通报「开始变更」的那一天：以开始通知时间为锚点，缺失时回退计划开始、
+  实际开始。该天开始变更了却没在 19:00 前发「结束」通报 → 不合规；19:00 整点发送算合规。
+  """
+  if not event.get('has_end'):
+    return False, '当日未发送变更结束通知'
   sent = event.get('end_msg_time')
-  actual = event.get('actual_end')
-  if not sent or not isinstance(actual, datetime):
-    return None, '缺少完成通知时间或实际完成时间，无法判定'
-  diff = (int(sent) - _ts(actual)) / 60.0
-  if abs(diff) > cfg.completion_diff_minutes:
-    return False, (f'完成通知发送于 {_fmt_ts(sent)}，实际完成 {_fmt_dt(actual)}，'
-                   f'相差 {_fmt_delta(diff)}')
+  if not sent:
+    return None, '缺少完成通知时间，无法判定'
+  start = event.get('start_msg_time')
+  if start:
+    anchor = datetime.fromtimestamp(int(start), cfg.tz)
+  elif isinstance(event.get('planned_start'), datetime):
+    anchor = event['planned_start']
+  elif isinstance(event.get('actual_start'), datetime):
+    anchor = event['actual_start']
+  else:
+    return None, '缺少开始时间，无法确定当日 19:00 边界，无法判定'
+  deadline = anchor.replace(hour=_END_NOTICE_HOUR, minute=0, second=0, microsecond=0)
+  if int(sent) > int(deadline.timestamp()):
+    return False, f'变更结束通知发送于 {_fmt_ts(sent)}，晚于当日 {_END_NOTICE_HOUR}:00'
   return True, ''
 
 
 RULES: tuple[Rule, ...] = (
   Rule('late_start_notice', '发送时间晚于计划开始时间', _late_start),
   Rule('missing_start_notice', '当日未发送变更开始', _missing_start),
-  Rule('completion_time_mismatch', '完成通知时间与实际完成时间不符', _completion_mismatch),
+  Rule('end_notice_missing_or_late', '当日 19:00 前未发送变更结束通知', _end_notice_deadline),
 )
 
 

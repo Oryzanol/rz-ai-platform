@@ -88,6 +88,13 @@ async def run_task(task) -> None:
     await run_change_notice_task(task)
     return
 
+  # 变更预报（`change_forecast__…`）：查 mgmt 变更单汇总明日计划变更，每小时刷缓存、每日推飞书
+  if (getattr(task, 'template_id', '') or '').startswith('change_forecast__'):
+    from service.scheduled_task.change_forecast.workflow import run_change_forecast_task
+
+    await run_change_forecast_task(task)
+    return
+
   # 变更通知合规周报（`changenotice__…`，注意**无下划线**，与上面 `change_notice__` 互不匹配）：
   # 同一份群消息数据，按可扩展规则表判合规、出 PDF，不建 agent、不调 LLM
   if (getattr(task, 'template_id', '') or '').startswith('changenotice__'):
