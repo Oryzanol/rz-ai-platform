@@ -69,6 +69,45 @@ def _human_only(rows: list[dict]) -> list[dict]:
   return [r for r in rows if (r.get('sender_id_type') or '') != 'app_id']
 
 
+# 仅佛山/惠州纳入机器人发的「变更进展」交互卡片。其他园区（廊坊/重庆/平湖）也有
+# 同类卡片，但它们的 `text` 只有标题 + 占位符、正文取不到，放开会解析成空字段幽灵行。
+_CARD_PARKS = frozenset({'佛山', '惠州'})
+
+
+def _card_text(raw: dict) -> str:
+  """交互卡片 → `标题\\n正文`（正文按 `\\n` 拼接各 element 文本）；取不到返回 ''。
+
+  存储形态 `raw = {"body": "<JSON字符串>", "msg_type": "interactive"}`，
+  `body = {"title", "user_dsl", ...}`，`user_dsl` 再一层 JSON，正文在
+  `body.elements[*].text.content`（一整块 `标签：值` 文本）。body/user_dsl 字段
+  既可能是 str 也可能是 dict，两种都兼容；任何异常一律返回 ''，绝不送半截文本进解析。
+  """
+  try:
+    body = raw.get('body')
+    if isinstance(body, str):
+      body = json.loads(body)
+    if not isinstance(body, dict):
+      return ''
+    dsl = body.get('user_dsl')
+    if isinstance(dsl, str):
+      dsl = json.loads(dsl)
+    if not isinstance(dsl, dict):
+      return ''
+    outer = dsl.get('body') if isinstance(dsl.get('body'), dict) else {}
+    parts: list[str] = []
+    for el in outer.get('elements') or []:
+      text = ((el or {}).get('text') or {}).get('content') if isinstance(el, dict) else ''
+      if isinstance(text, str) and text.strip():
+        parts.append(text)
+    content = '\n'.join(parts).strip()
+    if not content:
+      return ''
+    title = (body.get('title') or '').strip()
+    return f'{title}\n{content}' if title else content
+  except Exception:
+    return ''
+
+
 async def sync_window(start_s: int, end_s: int, parks: list[str] | None = None) -> dict:
   """按 `CHANGE_NOTICE_FEISHU_PARK_CHATS` 回补窗口内群消息（只入库，不做告警匹配）。"""
   mapping = config.park_chat_map(parks)
@@ -178,7 +217,11 @@ async def _wait_cache(key: str) -> list[dict] | None:
 
 
 def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> list[dict]:
-  """读库 → 只留人发消息 → 确定性解析（同步；不调模型、不配对）。"""
+  """读库 → 只留人发消息 → 确定性解析（同步；不调模型、不配对）。
+
+  交互卡片按园区决定是否纳入：**只有佛山/惠州的卡片合成正文再解析**；其余园区的
+  卡片（正文取不到）直接跳过，避免出现空字段幽灵事件。
+  """
   mapping = config.park_chat_map(parks)
   if not mapping:
     raise RuntimeError('未配置 CHANGE_NOTICE_FEISHU_PARK_CHATS')
@@ -190,8 +233,17 @@ def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> lis
     if (row.get('sender_id_type') or '') != 'open_id':
       continue
     park = chat_to_park.get(row.get('chat_id') or '', '')
+    raw = row.get('raw') or {}
+    if isinstance(raw, dict) and raw.get('msg_type') == 'interactive':
+      if park not in _CARD_PARKS:
+        continue
+      text = _card_text(raw)
+      if not text:
+        continue
+    else:
+      text = row.get('text') or ''
     event = parse.parse_message(
-      row.get('text') or '', row.get('create_time') or 0, park=park,
+      text, row.get('create_time') or 0, park=park,
       sender=(row.get('sender') or row.get('sender_id') or ''))
     if event:
       parsed.append(event)

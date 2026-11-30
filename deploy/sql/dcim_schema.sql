@@ -203,6 +203,7 @@ CREATE TABLE IF NOT EXISTS dcim_alarms (
   alarm_value   DOUBLE PRECISION,        -- status=1/2 时的告警值
   remove_time   BIGINT,                  -- 仅 status=3 时写
   remove_value  DOUBLE PRECISION,        -- 仅 status=3 时写
+  shield_alarm  BOOLEAN,                 -- 屏蔽告警（对方 §8 shieldAlarm）：True-屏蔽 / false-未屏蔽；老数据 NULL（未上报）
   payload       JSONB,
   -- 告警不用软删，但共用落库路径的 ON CONFLICT SET 会写这两列 → 必须存在
   is_deleted    BOOLEAN NOT NULL DEFAULT FALSE,

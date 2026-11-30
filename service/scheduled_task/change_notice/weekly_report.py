@@ -1,4 +1,4 @@
-"""**变更合规与工单分析报告**（合并版 · `changenotice__nationwide__{weekly|monthly}`）。
+"""**变更分析报告**（合并版 · `changenotice__nationwide__{weekly|monthly}`）。
 
 把原来的「变更通知合规周报」与「变更工单分析报告」合成**一份**：工单经营分析（13 章、
 成熟流水线 + 分章解读）为主体，通知合规审查作为增补的 3 章 + 附录补进去。引擎是
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 _TZ = ZoneInfo('Asia/Shanghai')
 _SCOPE = '全国'
-_TITLE = '变更通知合规周报'
+_TITLE = '变更分析报告'
 
 
 # ---- 窗口 ------------------------------------------------------------------
@@ -696,7 +696,7 @@ async def _collect_prev(window: dict) -> list[dict]:
 
 
 async def run_change_compliance_task(task) -> None:
-  """跑一期「变更合规与工单分析报告」（合并版）。**不抛异常**。
+  """跑一期「变更分析报告」（合并版）。**不抛异常**。
 
   实际编排交给工单流水线（`run_report_workflow`）：工单 13 章 + 3 合规章 + 附录、
   分章解读、出 PDF、落运行记录、发通知全由它统一处理。本模块只通过 `_notice_hook`

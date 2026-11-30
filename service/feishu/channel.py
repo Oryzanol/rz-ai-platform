@@ -49,6 +49,20 @@ def _on_message(event) -> None:
     chat_type = getattr(message, 'chat_type', None)
     sender_id = event.event.sender.sender_id.open_id
     content = json.loads(message.content)
+
+    # 图片消息：直连隐患检测（不走 Agent），**仅私聊生效**；群里发图一律不处理。
+    msg_type = getattr(message, 'message_type', None)
+    if msg_type == 'image':
+      image_key = (content or {}).get('image_key') if isinstance(content, dict) else None
+      if image_key and chat_type == 'p2p':
+        from service.feishu import runner
+
+        submit_async(runner.handle_image(
+          open_id=sender_id, chat_id=chat_id, chat_type=chat_type,
+          message_id=msg_id, image_key=image_key,
+        ))
+      return
+
     text = _extract_text(content).strip()
     if not text:
       return

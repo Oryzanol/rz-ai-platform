@@ -20,10 +20,11 @@ from config.mongodb_conn import mongodb_manager
 logger = logging.getLogger(__name__)
 
 COLLECTION = 'change_notice_snapshots'
-# 3 = 负责人粘连再修（多姓名被 `.`/`+`/`&`/`~` 等连接符拼成一个 8 字假名）：
-# 历史快照里的 `contact` 是旧解析结果，必须换代让它重算一次。
-# （2 = 2026-11-28 多姓名被大空格拼成一个的初修。）
-SNAPSHOT_VERSION = 3
+# 4 = 佛山/惠州纳入机器人交互卡片（`-变更通知-变更进展-` 标题 + 正文取自 raw）：
+# 旧快照里这两园区缺卡片事件，必须换代让它重算一次。
+# （3 = 负责人粘连再修：多姓名被 `.`/`+`/`&`/`~` 等连接符拼成一个 8 字假名；
+#   2 = 2026-11-28 多姓名被大空格拼成一个的初修。）
+SNAPSHOT_VERSION = 4
 _OP_TIMEOUT = 3
 _DT_TAG = '__dt__'
 

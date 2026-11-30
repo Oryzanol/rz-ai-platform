@@ -16,13 +16,16 @@ const ROSTER_TTL_MS = 24 * 60 * 60 * 1000;
 
 function rosterStale(data: DrillAuditOverview): boolean {
   const rows = data.plan_rows ?? [];
-  if (rows.length === 0) return true;
-  // 旧缓存（行里没有 weeks 或项里没有 week_id）拿不到执行状态与可执行周 → 刷新一次
-  if (rows.some((r) => !Array.isArray(r.weeks) || r.weeks.some((w) => !w.week_id))) {
-    return true;
+  if (rows.length > 0) {
+    // 旧缓存（行里没有 weeks 或项里没有 week_id）拿不到执行状态与可执行周 → 刷新一次
+    if (rows.some((r) => !Array.isArray(r.weeks) || r.weeks.some((w) => !w.week_id))) {
+      return true;
+    }
+    const ts = data.plan_updated_at ? Date.parse(data.plan_updated_at) : NaN;
+    return !Number.isFinite(ts) || Date.now() - ts > ROSTER_TTL_MS;
   }
-  const ts = data.plan_updated_at ? Date.parse(data.plan_updated_at) : NaN;
-  return !Number.isFinite(ts) || Date.now() - ts > ROSTER_TTL_MS;
+  // 摘要态不带 plan_rows，用后端算好的 plan_stale（无清单或超 24h）
+  return typeof data.plan_stale === 'boolean' ? data.plan_stale : true;
 }
 
 export function DrillAuditPanel() {
@@ -31,17 +34,21 @@ export function DrillAuditPanel() {
   const [settled, setSettled] = useState(false);
   const [notice, setNotice] = useState('');
   const [open, setOpen] = useState(false);
+  // 卡片首屏只取摘要（跳过 1270 条计划矩阵）；点开看板才切 full 取全量。
+  const [full, setFull] = useState(false);
+  const [loadedFull, setLoadedFull] = useState(false);
   const autoRefreshed = useRef(false);
 
   const load = useCallback(async () => {
     try {
-      setData(await getDrillAuditOverview());
+      setData(await getDrillAuditOverview('', full));
+      if (full) setLoadedFull(true);
     } catch {
       // 面板是附加信息，取不到不打断合规页
     } finally {
       setSettled(true);
     }
-  }, []);
+  }, [full]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -66,7 +73,7 @@ export function DrillAuditPanel() {
     let alive = true;
     const tick = async () => {
       try {
-        const next = await getDrillAuditOverview();
+        const next = await getDrillAuditOverview('', full);
         if (alive) setData(next);
       } catch {
         // 网络抖动继续轮询
@@ -75,7 +82,7 @@ export function DrillAuditPanel() {
     void tick();
     const timer = window.setInterval(() => { void tick(); }, POLL_INTERVAL);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [busy]);
+  }, [busy, full]);
 
   const onRun = async (items: DrillAuditRunItem[]) => {
     setNotice('');
@@ -150,16 +157,16 @@ export function DrillAuditPanel() {
         summary={summary}
         metrics={metrics}
         meta={metaText}
-        onClick={() => setOpen(true)}
+        onClick={() => { setFull(true); setOpen(true); }}
       />
-      {open && (
+      {open && loadedFull && (
         <DrillAuditBoard
           data={data}
           running={data.running}
           notice={notice}
           onRun={(items) => void onRun(items)}
           onRefreshRoster={() => void onRefreshRoster()}
-          onClose={() => setOpen(false)}
+          onClose={() => { setOpen(false); setFull(false); }}
         />
       )}
     </>

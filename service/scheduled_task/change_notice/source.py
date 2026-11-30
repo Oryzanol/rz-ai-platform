@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 TABLE = 'dcim_change_reports'
 
 _MESSAGES_SQL = (
-  'SELECT id, chat_id, message_id, kind, title, create_time, text,'
+  'SELECT id, chat_id, message_id, kind, title, create_time, text, raw,'
   '       sender, sender_id, sender_id_type'
   f'  FROM {TABLE}'
   ' WHERE create_time >= %s AND create_time < %s'

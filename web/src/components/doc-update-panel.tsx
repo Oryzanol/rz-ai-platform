@@ -29,6 +29,10 @@ export function DocUpdatePanel() {
   const [settled, setSettled] = useState(false);
   const [notice, setNotice] = useState('');
   const [open, setOpen] = useState(false);
+  // 卡片首屏只取摘要（无 items/depts，载荷从数百 KB 降到 KB 级）；
+  // 点开看板才切 full 取全量，loadedFull 落定后才挂看板（摘要缺明细会渲染空表）。
+  const [full, setFull] = useState(false);
+  const [loadedFull, setLoadedFull] = useState(false);
   const [period, setPeriod] = useState('');
   // 已请求终止，等租约释放（running=false）
   const [cancelling, setCancelling] = useState(false);
@@ -39,13 +43,14 @@ export function DocUpdatePanel() {
 
   const load = useCallback(async () => {
     try {
-      setData(await getDocUpdateOverview(period));
+      setData(await getDocUpdateOverview(period, full));
+      if (full) setLoadedFull(true);
     } catch {
       // 面板是附加信息，取不到不打断合规页
     } finally {
       setSettled(true);
     }
-  }, [period]);
+  }, [period, full]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -60,7 +65,7 @@ export function DocUpdatePanel() {
     let alive = true;
     const tick = async () => {
       try {
-        const next = await getDocUpdateOverview(period);
+        const next = await getDocUpdateOverview(period, full);
         if (alive) setData(next);
       } catch {
         // 网络抖动继续轮询
@@ -69,7 +74,7 @@ export function DocUpdatePanel() {
     void tick();
     const timer = window.setInterval(() => { void tick(); }, POLL_INTERVAL);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [data?.running, period]);
+  }, [data?.running, period, full]);
 
   // 补跑结束（租约释放）：切到该期看结果，期间下拉里就会出现这条快照
   useEffect(() => {
@@ -205,9 +210,9 @@ export function DocUpdatePanel() {
       summary={summary}
       metrics={metrics}
       meta={metaText}
-      onClick={() => setOpen(true)}
+      onClick={() => { setFull(true); setOpen(true); }}
     />
-    {open && (
+    {open && loadedFull && (
       <DocUpdateBoard
         data={data}
         running={data.running}
@@ -217,7 +222,7 @@ export function DocUpdatePanel() {
         onBackfill={onBackfill}
         onCancel={() => void onCancel()}
         cancelling={cancelling}
-        onClose={() => setOpen(false)}
+        onClose={() => { setOpen(false); setFull(false); }}
         dept={dept}
         onDeptChange={setDept}
         period={period}

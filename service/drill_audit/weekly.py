@@ -15,7 +15,7 @@
 import logging
 import time
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from config.settings import settings
@@ -633,26 +633,55 @@ async def _plan_matrix() -> tuple[list[dict], list[dict]]:
   return out_rows, out_cols
 
 
-async def build_overview(period: str = '', limit: int = 200) -> dict:
-  """页面用：开关、部门列、可选月份、已审周摘要、全部演练任务、是否在跑、最近一次运行。"""
+_ROSTER_TTL_SECONDS = 86400
+
+
+def _plan_stale(updated_at: str) -> bool:
+  """清单为空或距今超过 24h 即视为过期（页面据此自动刷新清单）。"""
+  if not updated_at:
+    return True
+  try:
+    ts = datetime.fromisoformat(updated_at.replace('Z', '+00:00'))
+  except (ValueError, TypeError):
+    return True
+  if ts.tzinfo is None:            # Mongo 读回的是 naive UTC
+    ts = ts.replace(tzinfo=timezone.utc)
+  return (datetime.now(timezone.utc) - ts).total_seconds() > _ROSTER_TTL_SECONDS
+
+
+async def build_overview(period: str = '', limit: int = 200, *,
+                         summary: bool = False) -> dict:
+  """页面用：开关、部门列、可选月份、已审周摘要、全部演练任务、是否在跑、最近一次运行。
+
+  `summary=True`（卡片首屏）：**跳过 `_plan_matrix()`**（读 1270 条计划构建矩阵），
+  `plan_rows/plan_columns` 留空，改回一个便宜的 `plan_stale` 让前端决定要不要自动刷清单；
+  看板打开时再以 `summary=False` 取全量。
+  """
   if not settings.DRILL_AUDIT_ENABLED:
     return {'enabled': False, 'depts': [], 'periods': [], 'weeks': [],
             'plan_rows': [], 'plan_columns': [], 'running': False, 'progress': '',
-            'latest_run': {}, 'plan_refreshing': False, 'plan_updated_at': ''}
+            'latest_run': {}, 'plan_refreshing': False, 'plan_updated_at': '',
+            'plan_stale': True}
 
   depts = await resolve_depts()
-  weeks = await store.list_weeks(limit=limit)
-  plan_rows, plan_columns = await _plan_matrix()
+  all_weeks = await store.list_weeks(limit=limit)
+  plan_updated_at = await store.latest_plan_update()
 
   target = (period or '').strip()
+  weeks = all_weeks
   if target:
-    weeks = [w for w in weeks
+    weeks = [w for w in all_weeks
              if str(w.get('stime') or w.get('etime') or '')[:7] == target]
 
   months = sorted({str(w.get('stime') or w.get('etime') or '')[:7]
-                   for w in await store.list_weeks(limit=limit) if w.get('stime')},
+                   for w in all_weeks if w.get('stime')},
                   reverse=True)
   periods = [{'key': m, 'label': m} for m in months if m]
+
+  if summary:
+    plan_rows, plan_columns = [], []
+  else:
+    plan_rows, plan_columns = await _plan_matrix()
 
   return {
     'enabled': True,
@@ -672,5 +701,6 @@ async def build_overview(period: str = '', limit: int = 200) -> dict:
     'progress': _get_progress() if _is_running() else '',
     'latest_run': await _latest_run(),
     'plan_refreshing': _is_roster_running(),
-    'plan_updated_at': await store.latest_plan_update(),
+    'plan_updated_at': plan_updated_at,
+    'plan_stale': _plan_stale(plan_updated_at),
   }

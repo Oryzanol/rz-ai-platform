@@ -73,16 +73,24 @@ async def list_notifications(request: Request, limit: int = Query(20, le=50)):
 # scheduled_task:manage），并且**不做按人隔离**——数据本身就是公司全部门的公共口径。
 # 注意：必须声明在 `/{task_id}` 之前，否则会被路径参数吃掉。
 
-async def _preset_tasks() -> dict[str, dict]:
-  """预设 key → 对应的系统任务文档（**从库里取**：园区是运行时数据，不能再对着代码常量查）。"""
+async def _preset_tasks(*, include_disabled: bool = True) -> dict[str, dict]:
+  """预设 key → 对应的系统任务文档（**从库里取**：园区是运行时数据，不能再对着代码常量查）。
+
+  `include_disabled` 默认 **True**：停用只停「生成」（cron 不再触发），**历史 run 仍需
+  出现在报告页列表**（2026-11-30 用户要求：旧「变更工单」报告不能从列表消失）。停用的
+  预设不进「执行清单」（`presets` 数组），但通过 `keys → task_ids` 让历史产出照常列出。
+  """
   from config.mongodb_conn import mongodb_manager
   from service.scheduled_task import report_templates as report_tpl
   from service.scheduled_task.repository import SYSTEM_USER_ID, TASKS_COLLECTION
 
-  cursor = mongodb_manager.db[TASKS_COLLECTION].find({
-    'created_by': SYSTEM_USER_ID, 'enabled': True,
+  query: dict = {
+    'created_by': SYSTEM_USER_ID,
     'template_id': {'$nin': [None, '']},
-  })
+  }
+  if not include_disabled:
+    query['enabled'] = True
+  cursor = mongodb_manager.db[TASKS_COLLECTION].find(query)
   out: dict[str, dict] = {}
   async for d in cursor:
     if report_tpl.is_preset_key(d.get('template_id', '')):
@@ -133,7 +141,7 @@ async def list_report_presets(
   from models.scheduled_task import _ensure_utc
   from service.scheduled_task import report_templates as report_tpl
 
-  tasks = await _preset_tasks()
+  tasks = await _preset_tasks()   # 含已停用预设：历史产出仍列出（见该函数说明）
   # 预设清单**由库驱动**（园区是运行时发现的）；筛选（类型/园区/空间/周期）同时作用于清单与产出
   presets = []
   keys: list[str] = []
@@ -142,8 +150,10 @@ async def list_report_presets(
     meta = report_tpl.preset_meta(key, task.get('name', ''))
     if not meta:
       continue
+    if meta['ticket_type'] == 'supplier':
+      continue   # 供应商服务工单不出报告、历史也不进列表（与前端过滤一致）
     meta_by_key[key] = meta
-    if ticket_type and meta['ticket_type'] != ticket_type:
+    if ticket_type and meta['ticket_type'] not in report_tpl.ticket_type_ids(ticket_type):
       continue
     if space and meta['space'] != space:
       continue
@@ -151,7 +161,9 @@ async def list_report_presets(
       continue
     if park and meta['park'] != park:
       continue
-    keys.append(key)
+    keys.append(key)               # 含已停用的 key：下面 task_ids 据此把历史 run 也查出来
+    if not task.get('enabled'):
+      continue                     # 已停用预设不进「执行清单」，但历史 run 仍列出
     presets.append({
       **meta,
       'task_id': task.get('task_id', ''),
@@ -863,6 +875,7 @@ _DOC_PERIOD_RE = re.compile(r'^\d{4}-(0[1-9]|1[0-2])$')
 async def get_doc_update_overview(
   request: Request,
   period: str = Query('', description='历史期 YYYY-MM；空 = 最新一期'),
+  summary: bool = Query(False, description='只回卡片所需计数（看板打开时才取全量）'),
 ):
   """指定期（默认最新）快照 + 与上一期的比对（页面与筛选徽标的数据源）。"""
   from service.doc_update import presets, workflow
@@ -876,7 +889,7 @@ async def get_doc_update_overview(
       'summary': '', 'running': False, 'progress': None,
       'dept_columns': [], 'catalog': [], 'periods': [], 'missing_period': '',
     }}
-  overview = await workflow.build_overview(period or None)
+  overview = await workflow.build_overview(period or None, summary=summary)
   latest, verdict = overview['latest'], overview['verdict']
   progress = _doc_update_progress()
   return {'ok': True, 'data': {
@@ -896,7 +909,9 @@ async def get_doc_update_overview(
       'dept_count': len(latest.get('depts') or []),
     } if latest else None),
     'verdict': verdict,
-    'summary': summary_text(verdict) if latest else '',
+    # summary 由 build_overview 用**完整** verdict 算好（摘要态 verdict 已丢 depts，
+    # 这里再算会丢掉多公司前缀）；无该字段时回退旧算法。
+    'summary': overview.get('summary') or (summary_text(verdict) if latest else ''),
     'running': progress is not None,
     'progress': progress,
   }}
@@ -1210,11 +1225,12 @@ async def get_infrared_quality_image(
 async def get_drill_audit_overview(
   request: Request,
   period: str = Query('', description='月份 YYYY-MM（空 = 最新）'),
+  summary: bool = Query(False, description='只回卡片所需摘要（看板打开时才取全量计划矩阵）'),
 ):
   """页面用：开关、部门列、可选月份、已审周摘要、是否在跑、最近一次运行。"""
   from service.drill_audit import weekly
 
-  return {'ok': True, 'data': await weekly.build_overview(period=period)}
+  return {'ok': True, 'data': await weekly.build_overview(period=period, summary=summary)}
 
 
 @router.post('/drill-audit/run')

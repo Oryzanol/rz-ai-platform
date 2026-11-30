@@ -447,7 +447,7 @@ CHANGE_SPEC = ReportSpec(
 # 合并版专用口径说明：工单侧沿用 `_CHANGE_DATA_NOTES`，再补合规侧三条（不合规判定基于
 # 园区群变更通知报文文本，缺数据判「无法判定」，与工单侧的经营分析是两套口径、分章呈现）。
 _NOTICE_DATA_NOTES: tuple[str, ...] = (
-  '合规章「变更合规与通报质量」（合规审查、负责人职级匹配、通知报文质量三小节）的数据来源是'
+  '合规章「变更通报质量」（合规审查、负责人职级匹配、通知报文质量三小节）的数据来源是'
   '各园区「日常运维工作」群里的**变更通知报文**，与工单侧的经营分析（来自变更单字段）是两套'
   '独立口径，分章呈现、不互相换算。',
   '合规判定基于群消息文本：发送晚于计划开始、当日未发开始、当日 19:00 前未发送结束通知三条规则；'
@@ -463,7 +463,7 @@ _NOTICE_DATA_NOTES: tuple[str, ...] = (
 MERGED_CHANGE_SPEC = ReportSpec(
   ticket='change',
   capability='mgmt.query_change_ticket',
-  title='变更合规与工单分析报告',
+  title='变更分析报告',
   filename='change-compliance-report',
   data_source='综合管理平台 · 变更工单 + 园区群变更通知',
   count_unit='单',
@@ -481,7 +481,7 @@ MERGED_CHANGE_SPEC = ReportSpec(
     '执行时效与偏差',
     '变更根因与风险控制分析',
     '风险分析',
-    '变更合规与通报质量',
+    '变更通报质量',
     '综合评价与改进方向',
     '数据说明',
   ),
@@ -516,7 +516,7 @@ MERGED_CHANGE_SPEC = ReportSpec(
           requires_key='park'),
     Chart('park_specialty', '10_park_specialty', '各园区 × 专业构成', 6,
           requires_key='park'),
-    # 合规两张图（第 12 章「变更合规与通报质量」）：数据在 `stats['notice']` 时出图，
+    # 合规两张图（第 12 章「变更通报质量」）：数据在 `stats['notice']` 时出图，
     # 缺失时整图不出现、不留占位。
     # **必须排在单园区专属图之前** —— 全国级 dept/stage 两张是尾部的隐形空位对，
     # 合规图插在它们前面，全国级图号才连续。

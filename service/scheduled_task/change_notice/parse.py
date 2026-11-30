@@ -29,6 +29,11 @@ _RE_LF = re.compile(r'【\s*变更\s*(开始|完成|结束)\s*-?\s*通知\s*】'
 _RE_REPAIR = re.compile(
   r'【\s*维修变更\s*(开始|完成|结束)\s*】\s*[|｜]?\s*([^【\n|｜]{0,60})')
 _RE_BRACKET = re.compile(r'【\s*变更\s*(开始|完成|结束)\s*[-—－]\s*([^】]{1,60})】')
+# 佛山/惠州机器人发的**交互卡片**标题：`【A2分部】-变更通知-变更进展开始`
+# （也有 `【惠州A3分部】-变更通知-变更进展结束`）。只认带「变更进展」的卡片；
+# `-变更通知-变更开始`（无「进展」）**无任何时间**，不能纳入（否则出 anchor=None 幽灵行）。
+_RE_CARD = re.compile(
+  r'【[^】]{0,40}】\s*[-－—]\s*变更通知\s*[-－—]\s*变更进展\s*(开始|结束)')
 
 _BRACKET_FIELD = re.compile(r'^【([^】]{1,20})】\s*[:：]?\s*(.*)$')
 _NUMBERED = re.compile(r'^\d{1,2}\s*[、.．]\s*(.+)$')
@@ -41,6 +46,8 @@ _ALIASES = {
   '故障维修单号': 'ticket',
   '变更地点': 'dc', '位置': 'dc',
   '标题': 'title', '变更内容': 'title', '内容': 'title',
+  # 卡片正文用「变更名称」写事项名（未登记且不含「名称」提示词时会污染上一字段「变更单号」）
+  '变更名称': 'title',
   '变更等级': 'level', '等级': 'level',
   '变更影响范围': 'scope', '变更范围': 'scope', '影响范围': 'scope', '影响': 'scope',
   # 负责人性质标签优先；值班工程师只作兜底（口径：负责人优先、值班兜底）
@@ -68,7 +75,7 @@ _ACCUMULATE_KEYS = frozenset({'contact', 'contact_fallback'})
 # （佛山/重庆 `【变更开始-<标题>】` + 【标签】值）与平湖编号列表 `ph`（`【…维护通告】开启`，
 # 无工单号，位置按 `_DC_ALIASES` 映射数据中心）。`repair`（惠州维修变更，无计划时间）
 # 不算正常变更，按用户口径丢弃。旧格式的解析代码与正则保留，改回本集合即可回退。
-_ENABLED_FORMATS = frozenset({'lf', 'bracket', 'ph'})
+_ENABLED_FORMATS = frozenset({'lf', 'bracket', 'ph', 'card'})
 
 # 未登记标签里命中这些词才值得交给模型兜底；否则仍按续行处理
 # （`5F-3#电力室:` 这类影响范围的续行没有语义提示词，不能被当成缺失字段）。
@@ -121,7 +128,7 @@ def _status_of(verb: str) -> str:
 
 
 def _is_header_line(line: str) -> bool:
-  return any(p.search(line) for p in (_RE_PH, _RE_LF, _RE_REPAIR, _RE_BRACKET))
+  return any(p.search(line) for p in (_RE_PH, _RE_LF, _RE_REPAIR, _RE_BRACKET, _RE_CARD))
 
 
 def detect_format(text: str) -> tuple[str, str, str]:
@@ -138,6 +145,9 @@ def detect_format(text: str) -> tuple[str, str, str]:
   m = _RE_BRACKET.search(text)
   if m:
     return 'bracket', (m.group(2) or '').strip(), _status_of(m.group(1))
+  m = _RE_CARD.search(text)
+  if m:
+    return 'card', '', _status_of(m.group(1))
   return '', '', ''
 
 

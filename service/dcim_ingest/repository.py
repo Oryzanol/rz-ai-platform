@@ -843,6 +843,7 @@ class DcimRepository:
     ' a.status, a.alarm_type,'
     ' a.device_guid, a.device_name, a.point_guid, a.point_name,'
     ' a.alarm_level, a.normal_range, a.content, a.alarm_time, a.alarm_value,'
+    ' a.shield_alarm,'   # 屏蔽告警（对方 §8 shieldAlarm）：True/false/NULL（老数据未上报）
     # 不返回 `a.updated_at`：那是**我们落库的时间**（Kafka 消费/重推时刻），
     # 不是对方的事件时间，返回只会被模型当成告警时间误读。
     ' a.remove_time, a.remove_value,'

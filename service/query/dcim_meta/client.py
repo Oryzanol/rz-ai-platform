@@ -1320,6 +1320,10 @@ def _decode_alarm(r: dict) -> None:
   alarm_type = r.get('alarm_type')
   if isinstance(alarm_type, int) and alarm_type in _ALARM_TYPE_LABELS:
     r['alarm_type'] = _ALARM_TYPE_LABELS[alarm_type]
+  # 屏蔽告警：bool → 中文；None（老数据/未上报）保持 NULL
+  shield = r.get('shield_alarm')
+  if isinstance(shield, bool):
+    r['shield_alarm'] = '屏蔽告警' if shield else '未屏蔽'
 
 
 def _query_alarms(params: dict) -> dict:

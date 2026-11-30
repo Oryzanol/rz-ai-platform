@@ -466,6 +466,9 @@ def parse_alarm(raw: dict) -> ParsedRecord:
       # 只有恢复态才写；非恢复态写 NULL —— **别把哨兵 0 落进去**
       'remove_time': raw.get('remove_timestamp') if is_recover else None,
       'remove_value': raw.get('remove_value') if is_recover else None,
+      # 屏蔽告警（对方 §8 `shieldAlarm`）：True-屏蔽 / false-未屏蔽。
+      # 缺字段 → None（区分「未上报」与「明确 false」；当前实推尚未带此键）
+      'shield_alarm': _bool_or_none(raw.get('shieldAlarm')),
     },
     payload=raw,
   )
@@ -477,6 +480,26 @@ def _int_or_none(value: Any) -> int | None:
     return int(value)
   except (TypeError, ValueError):
     return None
+
+
+def _bool_or_none(value: Any) -> bool | None:
+  """尽力转 bool（对方 §8 `shieldAlarm`）；缺省/认不出返回 None。
+
+  None 表示「这条报文没带这个键」，与「明确 false（未屏蔽）」区分开——
+  老消息不带 shieldAlarm 时列存 NULL，而不是被误当成 false。
+  """
+  if value is None:
+    return None
+  if isinstance(value, bool):
+    return value
+  if isinstance(value, (int, float)):
+    return bool(value)
+  text = str(value).strip().lower()
+  if text in ('true', '1', 'yes'):
+    return True
+  if text in ('false', '0', 'no'):
+    return False
+  return None
 
 
 def _epoch_seconds(value: Any) -> int | None:

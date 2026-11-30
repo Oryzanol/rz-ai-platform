@@ -29,7 +29,8 @@ export interface ReportPreset {
   frequency: string;
   cron: string;
   ticket_type: string;    // change / breakdown / question / event / threshold
-  ticket_name: string;    // 变更工单 / 故障工单 / …
+  ticket_name: string;    // 列表行标签：变更工单 / 变更统计 / 故障工单 / …
+  ticket_group?: string;  // 类型分组名：change 与 changenotice 同为「变更统计」
   space: 'nationwide' | 'by_park';
   space_label: string;    // 全国 / 廊坊园区（园区级显示具体园区名）
   park: string;           // nationwide 或园区短名
@@ -665,9 +666,14 @@ export interface DocUpdateOverview {
   missing_period?: string;
 }
 
-export async function getDocUpdateOverview(period = ''): Promise<DocUpdateOverview> {
+export async function getDocUpdateOverview(
+  period = '', summary = false,
+): Promise<DocUpdateOverview> {
+  const params: Record<string, string | boolean> = {};
+  if (period) params.period = period;
+  if (summary) params.summary = true;
   const resp = await client.get('/scheduled-tasks/doc-update/overview',
-    period ? { params: { period } } : undefined);
+    Object.keys(params).length ? { params } : undefined);
   return resp.data.data as DocUpdateOverview;
 }
 
@@ -1007,6 +1013,8 @@ export interface DrillAuditOverview {
   plan_refreshing: boolean;
   /** 清单最近一次刷新时间（ISO；从未刷新过为空串） */
   plan_updated_at?: string;
+  /** 清单是否过期（摘要态用：无清单或超 24h → true；全量态按 plan_rows 判，不用它） */
+  plan_stale?: boolean;
 }
 
 export interface DrillAuditWeekMeta {
@@ -1036,9 +1044,14 @@ export interface DrillAuditWeekDetail {
   note: string;
 }
 
-export async function getDrillAuditOverview(period = ''): Promise<DrillAuditOverview> {
+export async function getDrillAuditOverview(
+  period = '', summary = false,
+): Promise<DrillAuditOverview> {
+  const params: Record<string, string | boolean> = {};
+  if (period) params.period = period;
+  if (summary) params.summary = true;
   const resp = await client.get('/scheduled-tasks/drill-audit/overview',
-    period ? { params: { period } } : undefined);
+    Object.keys(params).length ? { params } : undefined);
   return resp.data.data as DrillAuditOverview;
 }
 

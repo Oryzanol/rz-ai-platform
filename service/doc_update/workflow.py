@@ -124,13 +124,49 @@ async def ensure_initial_sync() -> None:
     lease.release()
 
 
-async def build_overview(period_key: str | None = None) -> dict:
+# 读穿缓存：evaluate() 每次要重读「上一期」快照（实测 1.58MB / 4477 文件）并重算。
+# 按「快照身份」缓存完整的 verdict（摘要与看板都命中），60s TTL、进程内、fail-open。
+# 新快照落库即换键；口径/代码变更靠部署重启 + 短 TTL 兜底 —— 不做写时物化（读时解析原则）。
+_VERDICT_CACHE: dict[str, tuple[float, dict]] = {}
+_VERDICT_TTL = 60.0
+_VERDICT_CACHE_MAX = 8
+
+
+def _cached_verdict(period_key: str | None, latest: dict | None, previous: dict | None,
+                    now: datetime | None = None) -> dict:
+  sid = str((latest or {}).get('snapshot_id') or '')
+  if not sid:                       # 无快照（如无 latest）不缓存
+    return evaluate(latest, previous, now=now)
+  key = f'{period_key or "latest"}|{sid}|{(previous or {}).get("period_key") or ""}'
+  hit = _VERDICT_CACHE.get(key)
+  if hit and time.time() - hit[0] < _VERDICT_TTL:
+    return hit[1]
+  verdict = evaluate(latest, previous, now=now)
+  if len(_VERDICT_CACHE) >= _VERDICT_CACHE_MAX:
+    _VERDICT_CACHE.clear()
+  _VERDICT_CACHE[key] = (time.time(), verdict)
+  return verdict
+
+
+# 摘要态只保留卡片所需字段：计数 + 状态词 + 期间 meta，丢掉 items/depts/changes/warnings。
+_SLIM_VERDICT_KEYS = ('baseline', 'mode', 'scope', 'labels', 'period_key', 'period_label',
+                      'taken_at', 'counts', 'total', 'dept_count')
+
+
+def _slim_verdict(verdict: dict) -> dict:
+  return {k: verdict[k] for k in _SLIM_VERDICT_KEYS if k in verdict}
+
+
+async def build_overview(period_key: str | None = None, *, summary: bool = False) -> dict:
   """页面/工具读：指定期（默认最新）快照 + 与**上一期**的比对结果（不下载）。
 
   没有上期就是基线期（`evaluate(…, None)` 自带 `baseline`），**不拿本月早先的检查结果当参照**。
   `dept_columns`（固定部门列）、`catalog`（25 条月度项）与 `periods`（历史期）**始终返回**。
   指定期不存在时 `latest=None` + `missing_period`，由页面提示「该期没有快照」。
   历史期的 `now` 取该快照的采集时间，「上次变更 N 天前」是站在那一期看的。
+
+  `summary=True`（仅页面卡片用）：`verdict` 压成计数+状态词+meta（去掉 items/depts/changes），
+  卡片载荷从数百 KB 降到 KB 级；顶部 `summary` 结论句仍按**完整 verdict** 算好一并返回。
   """
   from service.doc_update import depts
   from service.doc_update.catalog import MONTHLY_ITEMS
@@ -143,19 +179,24 @@ async def build_overview(period_key: str | None = None) -> dict:
   if period_key:
     snapshot = await store.same_period(period_key)
     if not snapshot:
-      return {'latest': None, 'verdict': None, 'missing_period': period_key,
+      return {'latest': None, 'verdict': None, 'summary': '', 'missing_period': period_key,
               'dept_columns': columns, 'catalog': catalog, 'periods': periods}
     previous = await store.previous(period_key)
-    verdict = evaluate(snapshot, previous, now=snapshot.get('taken_at'))
-    return {'latest': snapshot, 'verdict': verdict,
+    verdict = _cached_verdict(period_key, snapshot, previous, now=snapshot.get('taken_at'))
+    return {'latest': snapshot,
+            'verdict': _slim_verdict(verdict) if summary else verdict,
+            'summary': summary_text(verdict),
             'dept_columns': columns, 'catalog': catalog, 'periods': periods}
 
   latest = await store.latest()
   if not latest:
-    return {'latest': None, 'verdict': evaluate(None, None),
+    return {'latest': None, 'verdict': evaluate(None, None), 'summary': '',
             'dept_columns': columns, 'catalog': catalog, 'periods': periods}
   previous = await store.previous(latest.get('period_key') or '')
-  return {'latest': latest, 'verdict': evaluate(latest, previous),
+  verdict = _cached_verdict(None, latest, previous)
+  return {'latest': latest,
+          'verdict': _slim_verdict(verdict) if summary else verdict,
+          'summary': summary_text(verdict),
           'dept_columns': columns, 'catalog': catalog, 'periods': periods}
 
 

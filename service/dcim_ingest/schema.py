@@ -117,6 +117,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     alarm_value   DOUBLE PRECISION,        -- status=1/2 时的告警值
     remove_time   BIGINT,                  -- ⚠️ **仅 status=3 时写**；判恢复只能看 status，别看它 != 0
     remove_value  DOUBLE PRECISION,        -- ⚠️ 同上（设备真实恢复值可能就是 0）
+    shield_alarm  BOOLEAN,                 -- 屏蔽告警（对方 §8 shieldAlarm）：True-屏蔽 / false-未屏蔽；老数据 NULL（未上报）
     payload       JSONB,
     -- 下面两列告警自己不用软删，但共用落库路径的 ON CONFLICT SET 会写它们 → 必须存在
     is_deleted    BOOLEAN NOT NULL DEFAULT FALSE,
@@ -285,6 +286,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
   " TEXT NOT NULL DEFAULT 'g0'",
   'ALTER TABLE dcim_td_stable ADD COLUMN IF NOT EXISTS point_group'
   " TEXT NOT NULL DEFAULT 'g0'",
+  # — 存量 dcim_alarms 补「屏蔽告警」列（对方 §8 shieldAlarm；老行为 NULL=未上报）
+  'ALTER TABLE dcim_alarms ADD COLUMN IF NOT EXISTS shield_alarm BOOLEAN',
   # 幂等：只在主键还是单列（旧结构）时重建；新库建表时已是复合主键，直接跳过
   '''
   DO $$

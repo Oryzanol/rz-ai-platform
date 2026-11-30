@@ -6,14 +6,14 @@
   绝不能给每个用户各建一份（N 个用户＝同一份报告重复跑 N 遍）。
 - 查看侧只读且**不按人隔离**（数据本身就是全国/园区的公共口径），权限 `ai:agent`。
 
-预设规模 = **5 类工单 ×（1 全国 + N 个园区）× 2 个时间维度**（供应商服务工单暂不出报告）：
+预设规模 = **工单类 ×（1 全国 + N 个园区）× 2 个时间维度**（供应商服务工单、变更工单均不出报告）：
 - 空间：`nationwide`（全国：各园区汇总 + 对比）／**每个园区各一份**（园区内部 + 部门下钻）
 - 时间：`weekly`（周报）／`monthly`（月报）
 **园区不写死在代码里**：启动时从平台数据发现（`_list_pen_companies` 的可见公司 + `query_company_list`
-的 `gardenName`），当前 5 个国内园区（廊坊/平湖/惠州/佛山/重庆）+ 全国 → 5 × 6 × 2 = 60 条；
-问题单量太少，只出「全国 · 月度」→ 49 条（`TICKETS` 条目的 `periods` 限制周期、`national_only`
-跳过园区）。另加**变更合规与工单分析报告**（`changenotice`，全国 · 周报 + 月报，走合并工作流）→
-实际共 **51 条**。
+的 `gardenName`），当前 5 个国内园区（廊坊/平湖/惠州/佛山/重庆）+ 全国 → 4 类工单 × 6 × 2 = 48；
+问题单量太少，只出「全国 · 月度」→ 37 条（`TICKETS` 条目的 `periods` 限制周期、`national_only`
+跳过园区）。另加**变更分析报告**（`changenotice`，全国 · 周报 + 月报，走合并工作流）→
+实际共 **39 条**。（变更工单 `change` 已停用，见其条目注释；供应商服务工单 `supplier` 同理。）
 加类型/加园区都只是数据变化，代码只认 `TICKETS` 这张表。
 
 三个设计要点：
@@ -44,8 +44,14 @@ _PARK_SLOTS = 30   # 30 × 5 = 150 分钟 → 04:00–06:25
 
 # 工单类型（报告主体）
 TICKETS: tuple[dict, ...] = (
+  # 变更工单报告**已停用**：变更分析已并入下方 `changenotice`（合并版统计口径）。
+  # `periods: ()` → 不生成 `change__*` 预设 key，启动时 `disable_stale_system_tasks()`
+  # 把库里已有的 12 条 change 预设停用（不删除，可恢复）。条目本身保留：
+  # `parse_key` 仍认 change 前缀；停用只是「不再生成」，**历史 run 仍出现在报告页列表**
+  # （`/presets` 端点的 run 查询含已停用预设）、也能凭 run_id 下载。已停用预设不进「执行清单」。
   {'id': 'change', 'name': '变更工单', 'capability': 'mgmt.query_change_ticket',
-   'dims': '**变更类型**（计划/非计划/紧急）、**变更等级**（低/中/高风险）、专业分布'},
+   'dims': '**变更类型**（计划/非计划/紧急）、**变更等级**（低/中/高风险）、专业分布',
+   'periods': ()},
   {'id': 'breakdown', 'name': '故障工单', 'capability': 'mgmt.query_breakdown_ticket',
    'dims': '**故障级别**、**故障设备类型**（按专业分表）、专业分布'},
   # 问题单量太少（实测周窗口常只有 1~3 单）：只出「全国 · 月度」，不做园区统计
@@ -55,12 +61,12 @@ TICKETS: tuple[dict, ...] = (
    'dims': '**事件级别**、专业分布'},
   {'id': 'threshold', 'name': '阈值工单', 'capability': 'mgmt.query_threshold_ticket',
    'dims': '专业分布、阶段（进度）分布'},
-  # 变更合规与工单分析报告（合并版）：工单经营分析走 `report/` 流水线；合规审查数据来自
+  # 变更分析报告（合并版）：工单经营分析走 `report/` 流水线；合规审查数据来自
   # 本地 PG（群消息 `dcim_change_reports`），**不是 mgmt 工单**。入口仍是
   # `change_notice/weekly_report.py`（runner 按 `changenotice__` 前缀早分支，这里渲染的
   # prompt 永不执行）。`capability: ''` 只为占位，`national_only` 全国合并成一张表。
   # 周报 + 月报都出（合规窗口随预设周期：周＝上一完整自然周、月＝上一完整自然月）。
-  {'id': 'changenotice', 'name': '变更合规', 'capability': '',
+  {'id': 'changenotice', 'name': '变更分析', 'capability': '',
    'dims': '合规率、违规规则分布、园区分布', 'periods': ('weekly', 'monthly'),
    'national_only': True},
   # 供应商服务工单**暂不出报告**：列表接口无时间筛选、确定性 ReportSpec 未实现，
@@ -72,6 +78,18 @@ TICKETS: tuple[dict, ...] = (
    'periods': ()},
 )
 _TICKET_BY_ID = {t['id']: t for t in TICKETS}
+
+# 报告「类型」：把变更工单(change)与合并版变更报告(changenotice)合并为「变更统计」。
+# 组键沿用 'change'（前端筛选值）；_TYPE_LABEL_OF 只覆盖列表行标签，不动任务名/PDF。
+_TYPE_GROUP_OF: dict[str, str] = {'change': '变更统计', 'changenotice': '变更统计'}
+_TYPE_LABEL_OF: dict[str, str] = {'changenotice': '变更统计'}
+_TYPE_IDS: dict[str, tuple[str, ...]] = {'change': ('change', 'changenotice')}
+
+
+def ticket_type_ids(ticket_type: str) -> tuple[str, ...]:
+  """类型筛选值 → 命中的工单 id 集合（'change' 含 change + changenotice）。"""
+  return _TYPE_IDS.get(ticket_type, (ticket_type,))
+
 
 _NATIONWIDE = 'nationwide'
 
@@ -146,7 +164,10 @@ def preset_cron(key: str) -> str:
 
 def preset_name(ticket_id: str, park: str, period: str, park_name: str = '') -> str:
   space = '全国' if park == _NATIONWIDE else (park_name or f'{park}园区')
-  return f'{_TICKET_BY_ID[ticket_id]["name"]}分析报告 · {space} · {PERIODS[period]["label"]}'
+  base = _TICKET_BY_ID[ticket_id]['name']
+  # 名称已含「分析」时只补「报告」（变更分析 → 变更分析报告），避免「变更分析分析报告」
+  suffix = '报告' if base.endswith('分析') else '分析报告'
+  return f'{base}{suffix} · {space} · {PERIODS[period]["label"]}'
 
 
 def preset_frequency(key: str) -> str:
@@ -311,7 +332,8 @@ def preset_meta(key: str, name: str = '') -> dict | None:
     'key': key,
     'name': name or preset_name(ticket_id, park, period),
     'ticket_type': ticket_id,
-    'ticket_name': _TICKET_BY_ID[ticket_id]['name'],
+    'ticket_name': _TYPE_LABEL_OF.get(ticket_id, _TICKET_BY_ID[ticket_id]['name']),
+    'ticket_group': _TYPE_GROUP_OF.get(ticket_id, _TICKET_BY_ID[ticket_id]['name']),
     'space': 'nationwide' if park == _NATIONWIDE else 'by_park',
     'space_label': space_label,
     'park': park,               # 'nationwide' 或园区短名

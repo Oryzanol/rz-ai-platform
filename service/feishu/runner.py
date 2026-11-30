@@ -5,6 +5,7 @@ SSE 事件流喂给非 Web 场景，text 事件累计成最终回复。身份解
 未绑定/非 ACTIVE 用户一律回绑定卡片，不触发 Agent。
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -58,6 +59,117 @@ async def _do_bind(user_id: str, open_id: str, message_id: str, chat_id: str = N
   await binding.bind_open_id(user_id, open_id)
   name = target.get('name') or target.get('phone', '')
   await _reply_or_create(message_id, chat_id, f'绑定成功！已关联系统用户：{name}')
+
+
+_RISK_LEVEL_CN = {
+  'none': '无', 'low': '低', 'medium': '中', 'high': '高',
+  'critical': '严重', 'unknown': '未知',
+}
+
+
+async def handle_image(
+  open_id: str, chat_id: str, chat_type: str, message_id: str, image_key: str,
+) -> None:
+  """图片消息：直连隐患检测并回卡片（不走 Agent、不选工具）。"""
+  user = await binding.resolve_user_by_open_id(open_id)
+  if not user or user.get('status') != UserStatus.ACTIVE.value:
+    await reply.reply_bind_card(message_id)
+    return
+
+  perms = await load_role_permissions(user.get('roles', []))
+  perms |= set(user.get('permissions', []))
+  if 'ai:risk' not in perms:
+    await reply.reply_card(message_id, '你没有隐患检测权限（ai:risk），请联系管理员申请。')
+    return
+
+  card_id = await reply.reply_card(message_id, '收到图片，正在识别…')
+
+  async def _finish(text: str) -> None:
+    if card_id:
+      await reply.update_card(card_id, text)
+    else:
+      await reply.reply_card(message_id, text)
+
+  try:
+    from lark_oapi.api.im.v1 import GetMessageResourceRequest
+
+    from service.feishu.client import get_api_client
+
+    client = get_api_client()
+    if not client:
+      await _finish('图片检测不可用：飞书客户端未就绪。')
+      return
+
+    req = (
+      GetMessageResourceRequest.builder()
+      .message_id(message_id).file_key(image_key).type('image').build()
+    )
+    resp = await asyncio.to_thread(client.im.v1.message_resource.get, req)
+    if not resp.success():
+      await _finish(f'图片下载失败：{resp.msg}')
+      return
+    image_bytes = resp.file.read()
+    image_name = resp.file_name or 'feishu_image.jpg'
+    media_type = 'image/png' if image_name.lower().endswith('.png') else 'image/jpeg'
+
+    from service.risk.detection_service import check_image
+
+    result = await check_image(image_bytes, image_name, media_type, request=None)
+
+    try:
+      from service.risk.history_service import save_check_result
+
+      await save_check_result(user['user_id'], result, image_bytes)
+    except Exception:
+      logger.warning('[Feishu] 隐患检测结果落库失败（不影响回复）', exc_info=True)
+
+    await _finish(_render_check_result(result))
+  except Exception as e:
+    logger.exception('[Feishu] 隐患检测失败 open_id=%s', open_id)
+    await _finish(f'隐患检测失败：{e}')
+
+
+def _render_check_result(result) -> str:
+  """把 CheckResult 渲染成飞书 markdown 卡片（手机端可读、精简）。"""
+  if not result.ok or result.error:
+    return f'### 隐患检测结果\n\n检测失败：{result.error or "未知错误"}'
+
+  has_risk = '有风险' if result.has_risk else '未发现明显风险'
+  level = _RISK_LEVEL_CN.get(result.risk_level, result.risk_level or '未知')
+  lines = [f'### 隐患检测结果\n\n**结论：{has_risk}**　风险等级：{level}']
+  if result.cabinet_type:
+    lines.append(f'机柜类型：{result.cabinet_type}')
+  if result.confidence:
+    lines.append(f'置信度：{result.confidence:.0%}')
+  if result.description:
+    lines.append(f'\n{result.description}')
+  if result.summary and result.summary != result.description:
+    lines.append(f'\n{result.summary}')
+
+  if result.violations:
+    lines.append('\n**违规项**')
+    for v in result.violations[:5]:
+      seg = ' · '.join(x for x in (v.category, v.description) if x)
+      if v.suggestion:
+        seg += f'　→ {v.suggestion}'
+      lines.append(f'- {seg}')
+    if len(result.violations) > 5:
+      lines.append(f'- …共 {len(result.violations)} 项')
+
+  if result.hazards:
+    lines.append('\n**隐患项**')
+    for h in result.hazards[:5]:
+      head = f'[{h.severity}] ' if h.severity else ''
+      seg = head + '：'.join(x for x in (h.location, h.description) if x)
+      if h.recommendation:
+        seg += f'　→ {h.recommendation}'
+      lines.append(f'- {seg}')
+    if len(result.hazards) > 5:
+      lines.append(f'- …共 {len(result.hazards)} 项')
+
+  if result.suggestion:
+    lines.append(f'\n**整改建议**：{result.suggestion}')
+  return '\n'.join(lines)
 
 
 _WEEKDAY_CN = ('周一', '周二', '周三', '周四', '周五', '周六', '周日')
