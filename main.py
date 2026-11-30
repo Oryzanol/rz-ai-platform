@@ -124,6 +124,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
       logger.warning('文档更新检查预设初始化失败（不影响启动）: %s', e)
 
+    # 运维管理体系同步（`kb_ops_tree__`，默认关：KB_OPS_TREE_SYNC_ENABLED=false 时返回空）
+    try:
+      from service.kb_ops_tree.presets import ensure_kb_ops_tree_presets
+      okeys = await ensure_kb_ops_tree_presets()
+      if okeys:
+        logger.info('运维管理体系同步预设就绪: %s', okeys)
+    except Exception as e:
+      logger.warning('运维管理体系同步预设初始化失败（不影响启动）: %s', e)
+
     # 应急演练周审查预设（`drill_audit__`，默认关：两个开关都开才建）
     try:
       from service.drill_audit.presets import ensure_drill_audit_presets

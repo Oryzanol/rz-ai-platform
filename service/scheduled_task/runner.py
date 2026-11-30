@@ -74,6 +74,13 @@ async def run_task(task) -> None:
     await run_doc_update_task(task)
     return
 
+  # 运维管理体系同步（`kb_ops_tree__…`）：整树对知识库，不建 agent、不调 LLM
+  if (getattr(task, 'template_id', '') or '').startswith('kb_ops_tree__'):
+    from service.kb_ops_tree.sync import run_kb_ops_tree_task
+
+    await run_kb_ops_tree_task(task)
+    return
+
   # 应急演练周审查预设（`drill_audit__…`）：扫描到点该审的演练周并落结论，不建 agent
   if (getattr(task, 'template_id', '') or '').startswith('drill_audit__'):
     from service.drill_audit.weekly import run_weekly_task

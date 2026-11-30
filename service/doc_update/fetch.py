@@ -57,6 +57,13 @@ def _norm(text: str) -> str:
   return (text or '').replace('\u3000', ' ').strip()
 
 
+def _stamp(value) -> str:
+  """树上的 uploadTime / updateTime 原样转成可比较的字符串；空值统一成空串。"""
+  if value is None or value == '':
+    return ''
+  return str(value)
+
+
 async def load_tree(tree_id: str = '') -> dict:
   from service.query.mgmt import http
 
@@ -81,6 +88,9 @@ def walk_files(root: dict) -> list[dict]:
         'topic': topic,
         'parent_id': parent_id,
         'path': ' / '.join(trail),
+        # 知识库同步用这两个时间决定要不要重新下载；月度检查不读它们。
+        'upload_time': _stamp(node.get('uploadTime')),
+        'update_time': _stamp(node.get('updateTime')),
       })
       return
     for child in children:
