@@ -690,6 +690,8 @@ class VectorStoreManager:
             if not splits:
                 logger.warning("[AddFile] 未加载到任何文档或文档切分后为空")
                 return 0
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.exception("[AddFile] 加载或切分文档失败")
             raise
@@ -714,6 +716,8 @@ class VectorStoreManager:
             logger.warning("[AddFile] 去重后文档为空")
             return 0
 
+        # 同步任务已到单文件时限时，不再把这份写入向量库。
+        loader.raise_if_ingest_expired()
         logger.info("[AddFile] 获取向量库: group_id=%s", group_id)
         store = self.get_vector_store(group_id=group_id)
         logger.debug("[AddFile] 向量库获取成功，开始添加文档...")
@@ -728,6 +732,7 @@ class VectorStoreManager:
             se.fit(texts)
             se.save(vocab_path)
 
+        loader.raise_if_ingest_expired()
         try:
             new_ids = store.add_documents(unique_splits)
             logger.info("[AddFile] 文件添加成功: chunk数量=%d", len(unique_splits))

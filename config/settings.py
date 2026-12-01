@@ -755,6 +755,15 @@ class Settings(BaseSettings):
   DOC_UPDATE_AUTO_BASELINE: bool = False
   DOC_UPDATE_SCOPE: str = 'dept'           # dept = 逐部门共享文档；tree = 旧单树（回滚用）
   DOC_UPDATE_TREE_ID: str = '24CiSBO7cxt'  # 旧单树模式的「数据中心运维管理体系」整树 id
+
+  # ==================== 运维管理体系 → 知识库每日同步 ====================
+  # 只同步这一棵导图（树 id 用上面的 DOC_UPDATE_TREE_ID），不包含共享文档。
+  # 开启后启动时建每天预设，并在知识库页放一个只读分组。
+  KB_OPS_TREE_SYNC_ENABLED: bool = False
+  KB_OPS_TREE_CRON: str = '0 1 * * *'          # 每天 01:00
+  KB_OPS_TREE_GROUP_ID: str = 'ops-tree'
+  KB_OPS_TREE_GROUP_NAME: str = '数据中心运维管理体系'
+  KB_OPS_TREE_FILE_TIMEOUT: int = 180       # 单文件入库上限（秒），超时记失败并继续下一份
   DOC_UPDATE_CRON: str = '0 3 10 * *'      # 每月 10 日 03:00
   DOC_UPDATE_TIMEOUT: int = 30             # 单文件下载超时（秒）
   DOC_UPDATE_MAX_FILES: int = 1000         # 安全阀（仅「查更新」项才下载，查新增项不下载）

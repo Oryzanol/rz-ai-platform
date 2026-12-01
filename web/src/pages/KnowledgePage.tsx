@@ -1,22 +1,178 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   FileText, Upload, Search, FileCode2, FileSpreadsheet,
   Folder, CheckCircle2, Trash2, AlertTriangle,
-  Database, Loader2, Plus, X, CheckSquare,
+  Database, Loader2, Plus, X, CheckSquare, ChevronRight, RefreshCw,
 } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/confirm-dialog';
-import { uploadFile, deleteFile, getVectorStoreInfo, getGroups, createGroup as createGroupApi, deleteGroupApi, getStats } from '@/api/rag';
+import { uploadFile, deleteFile, getVectorStoreInfo, getGroups, createGroup as createGroupApi, deleteGroupApi, getStats, syncOpsTree, createGroupDir, deleteGroupDir, type KbGroup } from '@/api/rag';
 import { useAuthStore } from '@/stores/authStore';
 
 interface DocItem {
   name: string;
+  title: string;
+  relPath: string;
   size: number;
   chunks: number;
   updatedAt: string;
+}
+
+interface TreeNode {
+  dirs: Map<string, TreeNode>;
+  files: DocItem[];
+}
+
+function makeNode(): TreeNode {
+  return { dirs: new Map(), files: [] };
+}
+
+function descend(root: TreeNode, path: string): TreeNode {
+  let node = root;
+  const parts = path.split(' / ').map((part) => part.trim()).filter(Boolean);
+  for (const part of parts) {
+    let child = node.dirs.get(part);
+    if (!child) {
+      child = makeNode();
+      node.dirs.set(part, child);
+    }
+    node = child;
+  }
+  return node;
+}
+
+function buildTree(docs: DocItem[], dirs: string[] = []): TreeNode {
+  const root = makeNode();
+  for (const dir of dirs) descend(root, dir);
+  for (const doc of docs) descend(root, doc.relPath).files.push(doc);
+  return root;
+}
+
+function countFiles(node: TreeNode): number {
+  let total = node.files.length;
+  for (const child of node.dirs.values()) total += countFiles(child);
+  return total;
+}
+
+function byNumber(a: string, b: string): number {
+  return a.localeCompare(b, 'zh', { numeric: true, sensitivity: 'base' });
+}
+
+interface TreeActions {
+  selected: string;
+  onSelect: (path: string) => void;
+  onDeleteDir: (path: string) => void;
+  onDeleteFile: (name: string, title: string) => void;
+}
+
+function TreeNodes({ node, depth, parent, actions }: { node: TreeNode; depth: number; parent: string; actions?: TreeActions }) {
+  const rows: Array<{ kind: 'dir'; name: string; node: TreeNode } | { kind: 'file'; file: DocItem }> = [
+    ...[...node.dirs.entries()].map(([name, child]) => ({ kind: 'dir' as const, name, node: child })),
+    ...node.files.map((file) => ({ kind: 'file' as const, file })),
+  ];
+  rows.sort((a, b) => byNumber(a.kind === 'dir' ? a.name : a.file.title, b.kind === 'dir' ? b.name : b.file.title));
+  return (
+    <>
+      {rows.map((row) => {
+        if (row.kind === 'dir') {
+          const path = parent ? `${parent} / ${row.name}` : row.name;
+          return (
+            <FolderBlock
+              key={`${depth}-${path}`}
+              name={row.name}
+              path={path}
+              node={row.node}
+              depth={depth}
+              actions={actions}
+            />
+          );
+        }
+        const Icon = fileIcon(row.file.title);
+        return (
+          <div key={row.file.name} className="flex items-center gap-3 py-2.5 pr-5" style={{ paddingLeft: 20 + depth * 16 }}>
+            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+              <Icon className="size-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm">{row.file.title}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {fileType(row.file.title)} · {fmtSize(row.file.size)}
+                {row.file.chunks > 0 && ` · ${row.file.chunks} 切片`}
+              </p>
+            </div>
+            {actions && (
+              <button
+                type="button"
+                aria-label="删除"
+                onClick={() => actions.onDeleteFile(row.file.name, row.file.title)}
+                className="shrink-0 rounded p-1 text-muted-foreground hover:text-destructive"
+              >
+                <Trash2 className="size-4" />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function FolderBlock({ name, path, node, depth, actions }: {
+  name: string;
+  path: string;
+  node: TreeNode;
+  depth: number;
+  actions?: TreeActions;
+}) {
+  const [open, setOpen] = useState(depth === 0);
+  const selected = actions?.selected === path;
+  return (
+    <div>
+      <div
+        className={`flex w-full items-center gap-2 py-2 pr-5 text-left hover:bg-secondary/50 ${selected ? 'bg-secondary' : ''}`}
+        style={{ paddingLeft: 12 + depth * 16 }}
+      >
+        <button type="button" onClick={() => setOpen((value) => !value)} className="shrink-0" aria-label={open ? '折叠' : '展开'}>
+          <ChevronRight className={`size-4 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            actions?.onSelect(path);
+            setOpen(true);
+          }}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <Folder className="size-4 shrink-0 text-primary" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{name}</span>
+        </button>
+        <span className="text-xs text-muted-foreground">{countFiles(node)}</span>
+        {actions && countFiles(node) === 0 && (
+          <button
+            type="button"
+            aria-label="删除目录"
+            onClick={() => actions.onDeleteDir(path)}
+            className="shrink-0 rounded p-1 text-muted-foreground hover:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        )}
+      </div>
+      {open && <TreeNodes node={node} depth={depth + 1} parent={path} actions={actions} />}
+    </div>
+  );
+}
+
+function OpsTree({ docs, dirs, actions }: { docs: DocItem[]; dirs: string[]; actions?: TreeActions }) {
+  const tree = useMemo(() => buildTree(docs, dirs), [docs, dirs]);
+  return (
+    <div className="py-1">
+      <TreeNodes node={tree} depth={0} parent="" actions={actions} />
+    </div>
+  );
 }
 
 const ACCEPT = '.pdf,.docx,.xlsx,.xls,.csv,.txt,.md';
@@ -71,10 +227,13 @@ export default function KnowledgePage() {
   const [search, setSearch] = useState('');
   const [logMsg, setLogMsg] = useState('');
   const [loadInfo, setLoadInfo] = useState(false);
-  const [groups, setGroups] = useState<{ group_id: string; name: string }[]>([]);
+  const [groups, setGroups] = useState<KbGroup[]>([]);
   const [activeGroup, setActiveGroup] = useState<string>('默认知识库');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+  const [selectedDir, setSelectedDir] = useState('');
+  const [showDirDialog, setShowDirDialog] = useState(false);
+  const [newDirName, setNewDirName] = useState('');
   const [totalDocs, setTotalDocs] = useState(0);
   const [totalChunksAll, setTotalChunksAll] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -114,28 +273,35 @@ export default function KnowledgePage() {
     loadStats();
   }, [loadStats]);
 
-  const loadFiles = useCallback(async (groupId: string) => {
+  const loadFiles = useCallback(async (groupId: string, silent = false) => {
     const cached = groupInfoCache.current.get(groupId);
     if (cached) {
       setDocs(cached);
       setLoadInfo(true);
       return;
     }
-    setLoadInfo(false);
-    setDocs([]);
+    if (!silent) {
+      setLoadInfo(false);
+      setDocs([]);
+    }
     try {
       const res = await getVectorStoreInfo(groupId);
       if (res.ok) {
         const d = res.data as Record<string, unknown>;
         if (d) {
-          const sources = d.sources as Record<string, { chunks: number; size: number }> | undefined;
+          const sources = d.sources as Record<string, { chunks: number; size: number; file_name?: string; rel_path?: string }> | undefined;
           if (sources && typeof sources === 'object') {
-            const files: DocItem[] = Object.entries(sources).map(([path, info]) => ({
-              name: path.split('/').pop() || path,
-              size: info.size || 0,
-              chunks: info.chunks || 0,
-              updatedAt: '',
-            }));
+            const files: DocItem[] = Object.entries(sources).map(([path, info]) => {
+              const base = path.split('/').pop() || path;
+              return {
+                name: base,
+                title: info.file_name || base,
+                relPath: info.rel_path || '',
+                size: info.size || 0,
+                chunks: info.chunks || 0,
+                updatedAt: '',
+              };
+            });
             groupInfoCache.current.set(groupId, files);
             setDocs(files);
           }
@@ -156,7 +322,55 @@ export default function KnowledgePage() {
   useEffect(() => {
     setSelected(new Set());
     setBatchMode(false);
+    setSelectedDir('');
   }, [activeGroup]);
+
+  const applyDirs = (groupId: string, dirs: string[]) => {
+    setGroups((prev) => prev.map((g) => (g.group_id === groupId ? { ...g, dirs } : g)));
+  };
+
+  const handleCreateDir = async () => {
+    const trimmed = newDirName.trim();
+    if (!trimmed) return;
+    try {
+      const res = await createGroupDir(activeGroup, selectedDir, trimmed);
+      if (res.ok && res.dirs) {
+        applyDirs(activeGroup, res.dirs);
+        if (res.path) setSelectedDir(res.path);
+        setShowDirDialog(false);
+        setNewDirName('');
+        showMsg('目录已创建');
+      } else {
+        showMsg(res.msg || '创建失败');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { msg?: string } } })?.response?.data?.msg;
+      showMsg(msg || '创建失败');
+    }
+  };
+
+  const handleDeleteDir = async (path: string) => {
+    const ok = await confirm({
+      title: `删除目录「${path}」？`,
+      description: '只删除空目录。里面的空子目录会一起去掉。',
+      confirmText: '删除',
+      variant: 'destructive',
+    });
+    if (!ok) return;
+    try {
+      const res = await deleteGroupDir(activeGroup, path);
+      if (res.ok && res.dirs) {
+        applyDirs(activeGroup, res.dirs);
+        if (selectedDir === path || selectedDir.startsWith(`${path} / `)) setSelectedDir('');
+        showMsg('目录已删除');
+      } else {
+        showMsg(res.msg || '删除失败');
+      }
+    } catch (err) {
+      const msg = (err as { response?: { data?: { msg?: string } } })?.response?.data?.msg;
+      showMsg(msg || '删除失败');
+    }
+  };
 
   const handleUploadFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -168,13 +382,9 @@ export default function KnowledgePage() {
       const file = list[i];
       setUploading({ current: i + 1, total: list.length });
       try {
-        const res = await uploadFile(file, activeGroup, list.length * 120_000);
+        const res = await uploadFile(file, activeGroup, list.length * 120_000, selectedDir);
         if (res.ok) {
           success++;
-          setDocs((prev) => {
-            const filtered = prev.filter((f) => f.name !== res.name);
-            return [{ name: res.name, size: res.size, chunks: res.chunks, updatedAt: new Date().toISOString() }, ...filtered];
-          });
         } else {
           fail++;
         }
@@ -184,6 +394,7 @@ export default function KnowledgePage() {
     }
     setUploading(null);
     groupInfoCache.current.delete(activeGroup);
+    await loadFiles(activeGroup);
     loadStats();
     if (fail === 0) {
       showMsg(`全部上传成功: ${success} 个文件`);
@@ -194,9 +405,9 @@ export default function KnowledgePage() {
     }
   };
 
-  const handleDelete = async (name: string) => {
+  const handleDelete = async (name: string, title?: string) => {
     const ok = await confirm({
-      title: `删除「${name}」？`,
+      title: `删除「${title || name}」？`,
       description: '删除后不可恢复。',
       confirmText: '删除',
       variant: 'destructive',
@@ -205,7 +416,7 @@ export default function KnowledgePage() {
     try {
       const res = await deleteFile(name, activeGroup);
       if (res.ok) {
-        showMsg(`已删除: ${name}`);
+        showMsg(`已删除: ${title || name}`);
         groupInfoCache.current.delete(activeGroup);
         setDocs((prev) => prev.filter((f) => f.name !== name));
         setSelected((prev) => {
@@ -317,10 +528,33 @@ export default function KnowledgePage() {
     }
   };
 
-  const activeGroupName = groups.find((g) => g.group_id === activeGroup)?.name || activeGroup;
+  const activeMeta = groups.find((g) => g.group_id === activeGroup);
+  const activeGroupName = activeMeta?.name || activeGroup;
+  const systemGroup = !!activeMeta?.system;
+  const syncing = systemGroup && activeMeta?.sync_status === 'running';
   const filtered = search
-    ? docs.filter((d) => d.name.toLowerCase().includes(search.toLowerCase()))
+    ? docs.filter((d) => `${d.title} ${d.relPath}`.toLowerCase().includes(search.toLowerCase()))
     : docs;
+
+  const handleSync = async () => {
+    try {
+      const res = await syncOpsTree();
+      showMsg(res.msg || (res.started ? '已开始同步' : '同步进行中'));
+      loadGroups();
+    } catch {
+      showMsg('同步失败');
+    }
+  };
+
+  useEffect(() => {
+    if (!syncing) return;
+    const timer = setInterval(() => {
+      loadGroups();
+      groupInfoCache.current.delete(activeGroup);
+      loadFiles(activeGroup, true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [syncing, activeGroup, loadGroups, loadFiles]);
 
   const toggleSelectAll = () => {
     setSelected((prev) =>
@@ -340,17 +574,29 @@ export default function KnowledgePage() {
       description="管理企业文档与数据源，为对话助手提供可溯源的知识检索能力"
       actions={
         <div className="flex items-center gap-2">
+          {canUpload && systemGroup && (
+            <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing}>
+              {syncing ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+              {syncing ? '同步中' : '立即同步'}
+            </Button>
+          )}
+          {canUpload && !systemGroup && (
+            <Button variant="outline" size="sm" onClick={() => { setNewDirName(''); setShowDirDialog(true); }}>
+              <Folder className="size-4" />
+              新建目录
+            </Button>
+          )}
+          {canUpload && !systemGroup && (
+            <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+              <Upload className="size-4" />
+              上传文档
+            </Button>
+          )}
           {canUpload && (
-            <>
-              <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
-                <Upload className="size-4" />
-                上传文档
-              </Button>
-              <Button size="sm" onClick={() => setShowCreateDialog(true)}>
-                <Plus className="size-4" />
-                新建知识库
-              </Button>
-            </>
+            <Button size="sm" onClick={() => setShowCreateDialog(true)}>
+              <Plus className="size-4" />
+              新建知识库
+            </Button>
           )}
         </div>
       }
@@ -367,6 +613,34 @@ export default function KnowledgePage() {
           e.target.value = '';
         }}
       />
+
+      {showDirDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div className="absolute inset-0 bg-foreground/30" onClick={() => setShowDirDialog(false)} />
+          <div className="relative z-10 w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-lg">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-semibold">新建目录</h3>
+              <button onClick={() => setShowDirDialog(false)} className="rounded-md p-1 text-muted-foreground hover:bg-accent">
+                <X className="size-4" />
+              </button>
+            </div>
+            <p className="mb-3 text-xs text-muted-foreground">将创建在：{selectedDir || '根目录'}</p>
+            <input
+              type="text"
+              value={newDirName}
+              onChange={(e) => setNewDirName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleCreateDir(); }}
+              placeholder="例如：1.规划管理"
+              className="h-9 w-full rounded-lg border border-border bg-secondary/60 px-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:bg-card"
+              autoFocus
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setShowDirDialog(false)}>取消</Button>
+              <Button size="sm" onClick={handleCreateDir} disabled={!newDirName.trim()}>创建</Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create group dialog */}
       {showCreateDialog && (
@@ -446,7 +720,7 @@ export default function KnowledgePage() {
                   <Folder className={`size-4 shrink-0 ${activeGroup === group.group_id ? 'text-primary' : ''}`} />
                   <span className="flex-1 truncate">{group.name}</span>
                 </button>
-                {group.group_id !== 'default' && (
+                {group.group_id !== 'default' && !group.system && (
                   <button
                     onClick={(e) => { e.stopPropagation(); handleDeleteGroup(group.group_id); }}
                     className="shrink-0 rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive transition-opacity"
@@ -466,8 +740,22 @@ export default function KnowledgePage() {
             <div>
               <CardTitle>{activeGroupName}</CardTitle>
               <p className="mt-1 text-sm text-muted-foreground">
-                {docs.length} 个文档 · {totalChunks || 0} 个切片 · 自动向量化
+                {docs.length} 个文档 · {totalChunks || 0} 个切片
+                {systemGroup ? ' · 每天 01:00 自动同步' : ' · 自动向量化'}
               </p>
+              {systemGroup && activeMeta?.sync_message && (
+                <p className="mt-1 text-xs text-muted-foreground">{activeMeta.sync_message}</p>
+              )}
+              {!systemGroup && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  当前目录：{selectedDir || '根目录'}
+                  {selectedDir && (
+                    <button type="button" onClick={() => setSelectedDir('')} className="ml-2 text-primary hover:underline">
+                      回到根目录
+                    </button>
+                  )}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <div className="relative hidden sm:block">
@@ -480,7 +768,7 @@ export default function KnowledgePage() {
                   className="h-9 w-56 rounded-lg border border-border bg-secondary/60 pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:border-ring focus:bg-card"
                 />
               </div>
-              {canDelete && docs.length > 0 && !batchMode && (
+              {canDelete && !systemGroup && docs.length > 0 && !batchMode && (
                 <Button variant="outline" size="sm" onClick={() => setBatchMode(true)}>
                   <CheckSquare className="size-4" />
                   批量操作
@@ -511,7 +799,7 @@ export default function KnowledgePage() {
             )}
 
             {/* Permission warning */}
-            {!canUpload && (
+            {!canUpload && !systemGroup && (
               <div className="flex items-center gap-3 px-5 py-3 text-sm text-muted-foreground bg-warning/5 border-b border-border">
                 <AlertTriangle className="size-4 text-warning shrink-0" />
                 需要 ai:knowledge 权限才能上传文件
@@ -531,7 +819,60 @@ export default function KnowledgePage() {
             </div>
 
             {/* Drag-to-upload overlay hint */}
-            {canUpload && docs.length === 0 && !uploading && loadInfo && (
+            {systemGroup && syncing && docs.length === 0 && (
+              <div className="flex items-center justify-center gap-3 px-5 py-12 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                正在从综合管理平台同步目录和文件
+              </div>
+            )}
+
+            {systemGroup && !syncing && docs.length === 0 && (activeMeta?.dirs?.length ?? 0) === 0 && loadInfo && (
+              <div className="flex flex-col items-center justify-center gap-2 px-5 py-12 text-muted-foreground">
+                <Folder className="size-10 opacity-30" />
+                <p className="text-sm">还没有文件。点右上角「立即同步」，或等到每天 01:00 自动同步。</p>
+              </div>
+            )}
+
+            {systemGroup && !search && (docs.length > 0 || (activeMeta?.dirs?.length ?? 0) > 0) && (
+              <OpsTree docs={docs} dirs={activeMeta?.dirs || []} />
+            )}
+
+            {!systemGroup && !batchMode && !search && (docs.length > 0 || (activeMeta?.dirs?.length ?? 0) > 0) && (
+              <OpsTree
+                docs={docs}
+                dirs={activeMeta?.dirs || []}
+                actions={canUpload ? {
+                  selected: selectedDir,
+                  onSelect: setSelectedDir,
+                  onDeleteDir: handleDeleteDir,
+                  onDeleteFile: handleDelete,
+                } : undefined}
+              />
+            )}
+
+            {systemGroup && search && filtered.length > 0 && (
+              <div className="divide-y divide-border">
+                {filtered.map((d) => {
+                  const Icon = fileIcon(d.title);
+                  return (
+                    <div key={d.name} className="flex items-center gap-4 px-5 py-4">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+                        <Icon className="size-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium">{d.title}</p>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {d.relPath || '根目录'} · {fileType(d.title)} · {fmtSize(d.size)}
+                          {d.chunks > 0 && ` · ${d.chunks} 切片`}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {canUpload && !systemGroup && docs.length === 0 && (activeMeta?.dirs?.length ?? 0) === 0 && !uploading && loadInfo && (
               <div
                 className="flex flex-col items-center justify-center gap-2 px-5 py-12 text-muted-foreground cursor-pointer hover:bg-secondary/30 transition-colors"
                 onClick={() => fileInputRef.current?.click()}
@@ -550,7 +891,7 @@ export default function KnowledgePage() {
             )}
 
             {/* Doc list */}
-            {filtered.length > 0 && (
+            {!systemGroup && (batchMode || !!search) && filtered.length > 0 && (
               <>
               {canDelete && batchMode && (
                 <div className="flex items-center gap-3 px-5 py-3 border-b border-border bg-secondary/30">
@@ -581,7 +922,7 @@ export default function KnowledgePage() {
               )}
               <div className="divide-y divide-border">
                 {filtered.map((d, i) => {
-                  const Icon = fileIcon(d.name);
+                  const Icon = fileIcon(d.title);
                   return (
                     <div
                       key={d.name + i}
@@ -607,9 +948,9 @@ export default function KnowledgePage() {
                         <Icon className="size-5" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium">{d.name}</p>
+                        <p className="truncate text-sm font-medium">{d.title}</p>
                         <p className="mt-0.5 text-xs text-muted-foreground">
-                          {fileType(d.name)} · {fmtSize(d.size)}
+                          {fileType(d.title)} · {fmtSize(d.size)}
                           {d.chunks > 0 && ` · ${d.chunks} 切片`}
                           {d.updatedAt && ` · ${fmtTime(d.updatedAt)}`}
                         </p>

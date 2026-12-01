@@ -4,13 +4,33 @@ export async function uploadFile(
   file: File,
   groupId: string = 'default',
   timeoutMs: number = 30_000,
+  relPath: string = '',
 ): Promise<{ ok: boolean; name: string; size: number; chunks: number; msg?: string }> {
   const form = new FormData();
   form.append('file', file);
-  const { data } = await client.post(`/upload?group_id=${groupId}`, form, {
+  const params = new URLSearchParams({ group_id: groupId });
+  if (relPath) params.set('rel_path', relPath);
+  const { data } = await client.post(`/upload?${params}`, form, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: timeoutMs,
   });
+  return data;
+}
+
+export async function createGroupDir(
+  groupId: string,
+  parent: string,
+  name: string,
+): Promise<{ ok: boolean; path?: string; dirs?: string[]; msg?: string }> {
+  const { data } = await client.post(`/groups/${encodeURIComponent(groupId)}/dirs`, { parent, name });
+  return data;
+}
+
+export async function deleteGroupDir(
+  groupId: string,
+  path: string,
+): Promise<{ ok: boolean; dirs?: string[]; msg?: string }> {
+  const { data } = await client.delete(`/groups/${encodeURIComponent(groupId)}/dirs`, { params: { path } });
   return data;
 }
 
@@ -41,8 +61,23 @@ export async function retrieveDocuments(
   return data;
 }
 
-export async function getGroups(): Promise<{ ok: boolean; groups: { group_id: string; name: string; created_at: string | null }[] }> {
+export interface KbGroup {
+  group_id: string;
+  name: string;
+  created_at?: string | null;
+  system?: boolean;
+  sync_status?: string;
+  sync_message?: string;
+  dirs?: string[];
+}
+
+export async function getGroups(): Promise<{ ok: boolean; groups: KbGroup[] }> {
   const { data } = await client.get('/groups');
+  return data;
+}
+
+export async function syncOpsTree(): Promise<{ ok: boolean; started?: boolean; msg?: string }> {
+  const { data } = await client.post('/ops-tree/sync');
   return data;
 }
 

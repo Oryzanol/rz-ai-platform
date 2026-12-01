@@ -458,6 +458,14 @@ async def _ensure_preset_tasks_inner() -> list[str]:
       exclude += (doc_update_presets.PREFIX,)
   except Exception:
     pass
+  # 运维管理体系同步（`kb_ops_tree__`）同理。
+  try:
+    from service.kb_ops_tree import presets as kb_ops_tree_presets
+
+    if kb_ops_tree_presets.enabled():
+      exclude += (kb_ops_tree_presets.PREFIX,)
+  except Exception:
+    pass
   # 应急演练周审查预设（`drill_audit__`）同理。
   try:
     from service.drill_audit import presets as drill_audit_presets

@@ -9,11 +9,13 @@ from langchain_core.documents import Document
 import pandas as pd
 from pypdf import PdfReader
 from docx2txt import process
+import contextvars
 import re
 import logging
 import tempfile
 import subprocess
 import json
+import time
 from collections import defaultdict
 
 from bs4 import BeautifulSoup
@@ -1292,95 +1294,151 @@ def _cell_value(val) -> str:
     return s if s and s.lower() != "nan" else ""
 
 
+# 单文件入库时限。同步任务在进线程前写入，线程内只读这份拷贝。
+ingest_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "ingest_deadline", default=None,
+)
+# 超过这个格子数的合并区域不逐格展开，只保留左上角已有的值。
+_XLSX_MERGE_EXPAND_LIMIT = 5000
+
+
+def raise_if_ingest_expired() -> None:
+    """调用方设了入库时限且已到点时抛 TimeoutError。未设时限则什么都不做。"""
+    deadline = ingest_deadline.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("入库超时")
+
+
+def _stream_sheet_values(ws) -> dict[tuple[int, int], object]:
+    """按表格 XML 里真正写过的格子收集。
+
+    普通 ``load_workbook`` 会把合并区域逐格填进内存，十万行的合并就能撑出几百万个格子。
+    这里直接走解析器，小块合并再补左上角的值，超过上限的合并不展开。
+    """
+    from openpyxl.utils import range_boundaries
+    from openpyxl.worksheet._reader import WorkSheetParser
+
+    values: dict[tuple[int, int], object] = {}
+    with ws._get_source() as src:
+        parser = WorkSheetParser(
+            src,
+            ws._shared_strings,
+            data_only=ws.parent.data_only,
+            epoch=ws.parent.epoch,
+            date_formats=ws.parent._date_formats,
+            timedelta_formats=ws.parent._timedelta_formats,
+        )
+        for _row_idx, cells in parser.parse():
+            raise_if_ingest_expired()
+            for cell in cells:
+                if cell.get("value") is None:
+                    continue
+                values[(cell["row"], cell["column"])] = cell["value"]
+        merges = parser.merged_cells
+    skipped = 0
+    if merges is not None:
+        for cr in merges.mergeCell:
+            min_col, min_row, max_col, max_row = range_boundaries(cr.ref)
+            if (max_row - min_row + 1) * (max_col - min_col + 1) > _XLSX_MERGE_EXPAND_LIMIT:
+                skipped += 1
+                continue
+            top_left = values.get((min_row, min_col))
+            if _cell_value(top_left) == "":
+                continue
+            for r in range(min_row, max_row + 1):
+                for c in range(min_col, max_col + 1):
+                    values.setdefault((r, c), top_left)
+    if skipped:
+        logger.warning(
+            "[Loader] 工作表 %s 有 %d 处合并区域超过 %d 格，只保留左上角",
+            ws.title, skipped, _XLSX_MERGE_EXPAND_LIMIT,
+        )
+    return values
+
+
+def _xlsx_row_lines(values: dict[tuple[int, int], object]) -> list[str]:
+    """按行拼文本。连续相同的格子只留一个，空行丢掉。"""
+    by_row: dict[int, list[tuple[int, str]]] = {}
+    for (r, c), val in values.items():
+        text = _cell_value(val)
+        if not text:
+            continue
+        by_row.setdefault(r, []).append((c, text))
+    lines: list[str] = []
+    boilerplate_seen = False
+    for r in sorted(by_row):
+        raise_if_ingest_expired()
+        deduped: list[str] = []
+        for _, text in sorted(by_row[r]):
+            if deduped and deduped[-1] == text:
+                continue
+            deduped.append(text)
+        row_text = _dedupe_boilerplate_in_line(" ".join(deduped)).strip()
+        if not row_text:
+            continue
+        if lines and lines[-1] == row_text:
+            continue
+        if _is_boilerplate_line(row_text):
+            if boilerplate_seen:
+                continue
+            boilerplate_seen = True
+        lines.append(row_text)
+    return lines
+
+
 def _load_excel_xlsx(file_path: str) -> list[Document]:
     """
-    使用 openpyxl 加载 .xlsx：支持多 sheet，合并单元格展开后按行拼成文本。
+    使用 openpyxl 加载 .xlsx：支持多 sheet，小块合并单元格展开后按行拼成文本。
+    只读实际写过的格子，不按 max_row × max_column 扫整张表。
     每 sheet 产出完整的一个 Document，保留原始行顺序，不按 section_type 拆散。
     """
     try:
-        from openpyxl import load_workbook
-
-        doc_meta = extract_doc_metadata(file_path)
-        wb = load_workbook(file_path, data_only=True)
-        docs: list[Document] = []
-        _SKIP_SHEETS = {"封面", "版本控制"}
-        try:
-            for sheet_name in wb.sheetnames:
-                if sheet_name in _SKIP_SHEETS:
-                    continue
-                ws = wb[sheet_name]
-                if ws.max_row < 1 or ws.max_column < 1:
-                    continue
-                # 合并单元格：(row, col) -> 左上角的值
-                merge_map = {}
-                for mr in ws.merged_cells.ranges:
-                    try:
-                        top_left = ws.cell(mr.min_row, mr.min_col).value
-                        for r in range(mr.min_row, mr.max_row + 1):
-                            for c in range(mr.min_col, mr.max_col + 1):
-                                merge_map[(r, c)] = top_left
-                    except Exception:
-                        continue
-
-                # 按行拼接为完整文本，保留原始顺序
-                rows_text: list[str] = []
-                boilerplate_seen = False
-                for r in range(1, ws.max_row + 1):
-                    cells: list[str] = []
-                    for c in range(1, ws.max_column + 1):
-                        val = merge_map.get((r, c))
-                        if val is None:
-                            val = ws.cell(r, c).value
-                        cells.append(_cell_value(val))
-
-                    # 行内连续相同单元格只保留一个
-                    deduped_cells: list[str] = []
-                    for cell in cells:
-                        if deduped_cells and deduped_cells[-1] == cell:
-                            continue
-                        deduped_cells.append(cell)
-                    row_text = " ".join(deduped_cells)
-                    row_text = _dedupe_boilerplate_in_line(row_text)
-                    if not row_text.strip():
-                        continue
-                    # 行级去重 + boilerplate 行只保留一条
-                    if rows_text and rows_text[-1] == row_text:
-                        continue
-                    if _is_boilerplate_line(row_text):
-                        if boilerplate_seen:
-                            continue
-                        boilerplate_seen = True
-                    rows_text.append(row_text)
-
-                full_text = "\n".join(rows_text).strip()
-                if not full_text:
-                    continue
-                if len(full_text) < 30 and "|" not in full_text:
-                    continue
-
-                metadata = {
-                    "sheet": sheet_name,
-                    "source": file_path,
-                }
-                metadata.update(doc_meta)
-                docs.append(Document(page_content=full_text, metadata=metadata))
-
-        finally:
-            if getattr(wb, "close", None):
-                wb.close()
-
-        if docs and doc_meta:
-            logger.info(
-                "[Loader] 加载 %s: doc_type=%s subsystem=%s sheets=%d",
-                Path(file_path).name,
-                doc_meta.get("doc_type", "-"),
-                doc_meta.get("subsystem", "-"),
-                len(docs),
-            )
-        return docs
+        return _load_excel_xlsx_openpyxl(file_path)
+    except TimeoutError:
+        raise
     except Exception:
         # 如果 openpyxl 加载失败，回退到 pandas
         return _load_excel_xls(file_path)
+
+
+def _load_excel_xlsx_openpyxl(file_path: str) -> list[Document]:
+    from openpyxl import load_workbook
+
+    doc_meta = extract_doc_metadata(file_path)
+    wb = load_workbook(file_path, read_only=True, data_only=True)
+    docs: list[Document] = []
+    _SKIP_SHEETS = {"封面", "版本控制"}
+    try:
+        for sheet_name in wb.sheetnames:
+            if sheet_name in _SKIP_SHEETS:
+                continue
+            raise_if_ingest_expired()
+            ws = wb[sheet_name]
+            rows_text = _xlsx_row_lines(_stream_sheet_values(ws))
+            full_text = "\n".join(rows_text).strip()
+            if not full_text:
+                continue
+            if len(full_text) < 30 and "|" not in full_text:
+                continue
+            metadata = {
+                "sheet": sheet_name,
+                "source": file_path,
+            }
+            metadata.update(doc_meta)
+            docs.append(Document(page_content=full_text, metadata=metadata))
+    finally:
+        if getattr(wb, "close", None):
+            wb.close()
+
+    if docs and doc_meta:
+        logger.info(
+            "[Loader] 加载 %s: doc_type=%s subsystem=%s sheets=%d",
+            Path(file_path).name,
+            doc_meta.get("doc_type", "-"),
+            doc_meta.get("subsystem", "-"),
+            len(docs),
+        )
+    return docs
 
 
 def _load_excel_xls(file_path: str) -> list[Document]:

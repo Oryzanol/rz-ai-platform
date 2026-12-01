@@ -2,6 +2,7 @@
 RAG 文件管理 API 端点
 """
 import asyncio
+import hashlib
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,37 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["rag"])
 
 
+_DIR_SEP = ' / '
+
+
+def _clean_dir_name(name: str) -> str:
+    """目录名去掉首尾空白。空串、斜杠都不收，避免把路径切碎。"""
+    text = (name or '').replace('\u3000', ' ').strip()
+    if not text or '/' in text or '\\' in text:
+        return ''
+    return text
+
+
+def _join_dir(parent: str, name: str) -> str:
+    parent = (parent or '').strip()
+    return f'{parent}{_DIR_SEP}{name}' if parent else name
+
+
+def _valid_rel_path(path: str) -> bool:
+    if not path:
+        return True
+    parts = path.split(_DIR_SEP)
+    return bool(parts) and all(_clean_dir_name(part) == part for part in parts)
+
+
+def _disk_name(rel_path: str, safe_name: str) -> str:
+    """不同目录可以同名。磁盘名带目录哈希，页面仍显示原文件名。根目录保持原名。"""
+    if not rel_path:
+        return safe_name
+    digest = hashlib.sha1(rel_path.encode()).hexdigest()[:10]
+    return f'{digest}_{safe_name}'
+
+
 def _resolve_group_upload_path(group_id: str, filename: str) -> Path:
     safe_name = Path(filename).name
     return (Path(settings.UPLOAD_DIR) / _safe_group_dir(group_id) / safe_name).resolve()
@@ -33,19 +65,35 @@ def _resolve_group_embedded_dir(group_id: str) -> Path:
     return (Path(settings.EMBEDDED_DIR) / _safe_group_dir(group_id)).resolve()
 
 
+def _is_ops_tree(group_id: str) -> bool:
+    return (group_id or '').strip() == settings.KB_OPS_TREE_GROUP_ID
+
+
 @router.post("/upload")
 @require_permission("ai:knowledge")
 async def upload_file(
     request: Request,
     file: UploadFile = File(...),
     group_id: str = Query("default", description="知识库组 ID"),
+    rel_path: str = Query("", description="所在目录，空串表示分组根"),
 ):
     if not file.filename:
         return JSONResponse(status_code=400, content={"ok": False, "msg": "文件名为空"})
 
     group_id = group_id.strip() or "default"
+    if _is_ops_tree(group_id):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "该知识库由系统同步，不能手工上传"})
     user_id = request.state.user_id
     safe_name = Path(file.filename).name
+    rel_path = (rel_path or '').strip()
+    if not _valid_rel_path(rel_path):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "目录无效"})
+    if rel_path:
+        group = await mongodb_manager.db.knowledge_groups.find_one(
+            {'group_id': group_id}, {'dirs': 1},
+        )
+        if rel_path not in ((group or {}).get('dirs') or []):
+            return JSONResponse(status_code=400, content={"ok": False, "msg": "目录不存在"})
     suffix = Path(safe_name).suffix.lower().lstrip('.')
     supported = [e.strip() for e in settings.SUPPORTED_EXTENSIONS.split(",")]
 
@@ -58,7 +106,7 @@ async def upload_file(
             },
         )
 
-    filepath = _resolve_group_upload_path(group_id, safe_name)
+    filepath = _resolve_group_upload_path(group_id, _disk_name(rel_path, safe_name))
     upload_dir = filepath.parent
     logger.info("[Upload] 开始处理: filename=%s, group_id=%s, user_id=%s", safe_name, group_id, user_id)
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -92,6 +140,7 @@ async def upload_file(
               'group_id': group_id,
               'source': str(filepath),
               'file_name': safe_name,
+              'rel_path': rel_path,
               'size': filepath.stat().st_size,
               'chunks': count,
               'uploaded_by': user_id,
@@ -146,6 +195,8 @@ async def delete_file(
         return JSONResponse(status_code=400, content={"ok": False, "msg": "文件名为空"})
 
     group_id = group_id.strip() or "default"
+    if _is_ops_tree(group_id):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "该知识库由系统同步，不能手工删除"})
     user_id = request.state.user_id
 
     try:
@@ -200,7 +251,12 @@ async def get_vector_store_info(
         sources: dict[str, dict] = {}
         total_chunks = 0
         for r in records:
-            sources[r["source"]] = {"size": r.get("size", 0), "chunks": r.get("chunks", 0)}
+            sources[r["source"]] = {
+                "size": r.get("size", 0),
+                "chunks": r.get("chunks", 0),
+                "file_name": r.get("file_name") or "",
+                "rel_path": r.get("rel_path") or "",
+            }
             total_chunks += r.get("chunks", 0)
         return {"ok": True, "data": {"total_chunks": total_chunks, "sources": sources}}
     except Exception as e:
@@ -272,11 +328,22 @@ async def list_groups(request: Request):
     db = mongodb_manager.db
     docs = await db.knowledge_groups.find().sort("created_at", 1).to_list(None)
     groups = [
-        {"group_id": d["group_id"], "name": d["name"], "created_at": d["created_at"]}
+        {
+            "group_id": d["group_id"],
+            "name": d["name"],
+            "created_at": d.get("created_at"),
+            "system": bool(d.get("system")),
+            "sync_status": d.get("sync_status") or "",
+            "sync_message": d.get("sync_message") or "",
+            "dirs": d.get("dirs") or [],
+        }
         for d in docs
     ]
     if not any(g["group_id"] == "default" for g in groups):
-        groups.insert(0, {"group_id": "default", "name": "默认知识库", "created_at": None})
+        groups.insert(0, {
+            "group_id": "default", "name": "默认知识库", "created_at": None,
+            "system": False, "sync_status": "", "sync_message": "", "dirs": [],
+        })
     return {"ok": True, "groups": groups}
 
 
@@ -287,6 +354,8 @@ async def create_group(request: Request, body: dict):
     name = (body.get("name") or body.get("group_id") or "").strip()
     if not name:
         return JSONResponse(status_code=400, content={"ok": False, "msg": "名称不能为空"})
+    if name in (settings.KB_OPS_TREE_GROUP_ID, settings.KB_OPS_TREE_GROUP_NAME):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "该名称已由系统使用"})
     group_id = name
     db = mongodb_manager.db
     now = datetime.now().isoformat()
@@ -308,12 +377,87 @@ async def create_group(request: Request, body: dict):
     return {"ok": True, "group": {"group_id": group_id, "name": name, "created_at": now}}
 
 
+async def _dir_has_files(group_id: str, path: str) -> bool:
+    prefix = path + _DIR_SEP
+    cursor = mongodb_manager.db.kb_files.find({'group_id': group_id}, {'rel_path': 1})
+    async for row in cursor:
+        rel = row.get('rel_path') or ''
+        if rel == path or rel.startswith(prefix):
+            return True
+    return False
+
+
+@router.post("/groups/{group_id}/dirs")
+@require_permission("ai:knowledge")
+async def create_dir(group_id: str, request: Request, body: dict):
+    """在自己的知识库里新建目录。系统同步分组拒绝。"""
+    if _is_ops_tree(group_id):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "该知识库由系统同步，不能新建目录"})
+    name = _clean_dir_name(body.get('name') or '')
+    if not name:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "目录名不能为空，且不能包含斜杠"})
+    parent = (body.get('parent') or '').strip()
+    if parent and not _valid_rel_path(parent):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "上级目录无效"})
+    db = mongodb_manager.db
+    group = await db.knowledge_groups.find_one({'group_id': group_id}, {'dirs': 1})
+    dirs = list((group or {}).get('dirs') or [])
+    if parent and parent not in dirs:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "上级目录不存在"})
+    path = _join_dir(parent, name)
+    if path in dirs:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "目录已存在"})
+    now = datetime.now().isoformat()
+    await db.knowledge_groups.update_one(
+        {'group_id': group_id},
+        {
+            '$setOnInsert': {
+                'name': '默认知识库' if group_id == 'default' else group_id,
+                'user_id': request.state.user_id,
+                'created_at': now,
+                'system': False,
+            },
+            '$addToSet': {'dirs': path},
+        },
+        upsert=True,
+    )
+    return {"ok": True, "path": path, "dirs": dirs + [path]}
+
+
+@router.delete("/groups/{group_id}/dirs")
+@require_permission("ai:knowledge")
+async def delete_dir(
+    group_id: str,
+    request: Request,
+    path: str = Query(..., description="要删除的目录路径"),
+):
+    """删除空目录及其下的空子目录。里面有文件时拒绝。"""
+    if _is_ops_tree(group_id):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "该知识库由系统同步，不能删除目录"})
+    path = (path or '').strip()
+    if not path or not _valid_rel_path(path):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "目录无效"})
+    if await _dir_has_files(group_id, path):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "目录下还有文件，请先删除文件"})
+    db = mongodb_manager.db
+    group = await db.knowledge_groups.find_one({'group_id': group_id}, {'dirs': 1})
+    dirs = list((group or {}).get('dirs') or [])
+    prefix = path + _DIR_SEP
+    kept = [item for item in dirs if item != path and not item.startswith(prefix)]
+    if len(kept) == len(dirs):
+        return JSONResponse(status_code=404, content={"ok": False, "msg": "目录不存在"})
+    await db.knowledge_groups.update_one({'group_id': group_id}, {'$set': {'dirs': kept}})
+    return {"ok": True, "dirs": kept}
+
+
 @router.delete("/groups/{group_id}")
 @require_permission("ai:knowledge")
 async def delete_group(group_id: str, request: Request):
     """删除知识库分组"""
     if group_id == "default":
         return JSONResponse(status_code=400, content={"ok": False, "msg": "默认知识库不可删除"})
+    if _is_ops_tree(group_id):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "该知识库由系统同步，不能删除"})
     db = mongodb_manager.db
     result = await db.knowledge_groups.delete_one({
         "user_id": request.state.user_id,
@@ -349,3 +493,17 @@ async def delete_group(group_id: str, request: Request):
                 logger.exception("[DeleteGroup] 删除目录失败: %s", target)
 
     return {"ok": True}
+
+
+@router.post("/ops-tree/sync")
+@require_permission("ai:knowledge")
+async def sync_ops_tree(request: Request):
+    """手动把数据中心运维管理体系同步进知识库。立即返回，同步在后台进行。"""
+    if not settings.KB_OPS_TREE_SYNC_ENABLED:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "运维管理体系同步未开启"})
+    from service.kb_ops_tree.sync import start_background
+
+    started = start_background()
+    if not started:
+        return {"ok": True, "started": False, "msg": "同步进行中"}
+    return {"ok": True, "started": True, "msg": "已开始同步"}
