@@ -546,6 +546,42 @@ def test_match_matrix():
   assert_equal(groups[0]['by_match']['无法判定'], 0, '无法判定计数')
 
 
+def test_multi_column():
+  """多人作业：≥2 人符合、单人/同名去重后 1 人不符合、无现场负责人写「未注明」。"""
+  assert_equal(build.multi_of('张三、李四'), '符合', '两人合规')
+  assert_equal(build.multi_of('张三、李四、王五'), '符合', '三人合规')
+  assert_equal(build.multi_of('张三'), '不符合', '单人作业不合规')
+  assert_equal(build.multi_of('张三、张三'), '不符合', '同名去重后仍 1 人')
+  assert_equal(build.multi_of('  张三 、 '), '不符合', '空白与分隔符归一')
+  assert_equal(build.multi_of(''), '未注明', '空值写未注明')
+  assert_equal(build.multi_of('  '), '未注明', '全空白写未注明')
+
+  assert build.MULTI_COLUMN in build.PAGE_COLUMNS, '页面列含多人作业'
+  assert build.MULTI_COLUMN in build.GROUPED_COLUMNS, '推送分组列含多人作业'
+  assert_equal(build.PAGE_COLUMNS.index(build.MULTI_COLUMN),
+               build.PAGE_COLUMNS.index(build.MATCH_COLUMN) + 1, '页面：紧跟等级匹配')
+
+  events = [
+    {'park': '廊坊', 'type': '中风险变更', 'status': '已完成',
+     'contact_level': '中级', 'contact': '张三、李四'},
+    {'park': '廊坊', 'type': '中风险变更', 'status': '已完成',
+     'contact_level': '中级', 'contact': '张三'},
+    {'park': '廊坊', 'type': '中风险变更', 'status': '已完成',
+     'contact_level': '中级', 'contact': ''},
+  ]
+  rows = build.to_rows(events, with_match=True)
+  assert_equal([r[build.MULTI_COLUMN] for r in rows], ['符合', '不符合', '未注明'],
+               'to_rows 逐行判定')
+  assert build.MULTI_COLUMN not in build.to_rows(events)[0], '默认不带多人作业'
+
+  # 推送分组表经 group_view 传播（实时行直接取；快照行回算）
+  views = [build.group_view(r) for r in rows]
+  assert_equal([v[build.MULTI_COLUMN] for v in views], ['符合', '不符合', '未注明'],
+               'group_view 传播实时行')
+  snap = {'现场负责人': '张三、李四'}
+  assert_equal(build.group_view(snap)[build.MULTI_COLUMN], '符合', 'group_view 快照行回算')
+
+
 def test_xlsx_export():
   """页面导出：多一列等级匹配 + 重点列底色；默认路径仍 14 列无底色。"""
   import io
@@ -565,9 +601,11 @@ def test_xlsx_export():
 
   ws = load_workbook(io.BytesIO(xlsx.to_bytes(rows, groups, page=True)))[xlsx.DETAIL_SHEET]
   header = [c.value for c in ws[1]]
-  assert_equal(len(header), len(build.COLUMNS) + 1, '页面导出 15 列')
+  assert_equal(len(header), len(build.COLUMNS) + 2, '页面导出 16 列')
   assert_equal(header.index(xlsx.MATCH_COLUMN),
                header.index('现场负责人等级') + 1, '等级匹配紧跟负责人等级')
+  assert_equal(header.index(xlsx.MULTI_COLUMN),
+               header.index(xlsx.MATCH_COLUMN) + 1, '多人作业紧跟等级匹配')
   assert_equal(xlsx.PAGE_COLUMNS, build.PAGE_COLUMNS, '页面 records / 导出列同源')
   page_rows = build.to_rows(events, with_match=True)
   for row in page_rows:
@@ -692,6 +730,7 @@ def main():
   test_extract_fallback()
   test_contact_level()
   test_match_matrix()
+  test_multi_column()
   test_xlsx_export()
   test_cache_codec()
   test_cache_key()

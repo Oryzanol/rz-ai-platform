@@ -354,6 +354,8 @@ export interface ChangeNoticePark {
 export interface ChangeNoticeOverview {
   date: string;
   total: number;
+  /** 是否旧快照（后台正在重算最新数据；页面据此轮询刷新） */
+  stale?: boolean;
   /** 只含当天有数据的园区（筛选下拉用前端固定列表，不看这里） */
   parks: ChangeNoticePark[];
   /** 未配置园区群等场景的说明（此时 parks 为空） */
@@ -368,9 +370,9 @@ export interface ChangeNoticeRecords {
 
 /** 某自然日各园区的变更条数与类型/状态分布（`date` 空 = 今天）。 */
 export async function getChangeNoticeOverview(date = ''): Promise<ChangeNoticeOverview> {
-  // 冷算（首次进入 / 新消息后第一轮）偶尔接近 30s，默认超时不够用
+  // 首次进入（无快照）为同步冷算，最坏 ~95s；新消息后走「旧快照 + 后台重算」即时返回
   const resp = await client.get('/scheduled-tasks/change-notices/overview', {
-    timeout: 60000,
+    timeout: 150000,
     ...(date ? { params: { date } } : {}),
   });
   return resp.data.data as ChangeNoticeOverview;

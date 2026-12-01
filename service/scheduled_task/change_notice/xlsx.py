@@ -18,8 +18,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from service.scheduled_task.change_notice.build import (
-  COLUMNS, GROUPED_COLUMNS, MATCH_COLUMN, PAGE_COLUMNS, STATUS_ORDER, TYPE_ORDER,
-  group_view,
+  COLUMNS, GROUPED_COLUMNS, MATCH_COLUMN, MULTI_COLUMN, PAGE_COLUMNS, STATUS_ORDER,
+  TYPE_ORDER, group_view,
 )
 
 DETAIL_SHEET = '变更统计明细'
@@ -36,6 +36,7 @@ _TONE_FILLS = {
   },
   '执行状态': {'已完成': 'E6F4EC', '进行中': 'E8F1FB', '已取消': 'F1F3F5'},
   MATCH_COLUMN: {'符合': 'E6F4EC', '不符合': 'FBE3E4', '无法判定': 'F1F3F5'},
+  MULTI_COLUMN: {'符合': 'E6F4EC', '不符合': 'FBE3E4', '未注明': 'F1F3F5'},
 }
 _FILL_CACHE: dict[str, PatternFill] = {}
 
@@ -60,10 +61,10 @@ _WIDTHS = {
   '园区': 8, '数据中心': 10, '变更类型': 16, '维护事项': 40, '执行状态': 10,
   '计划开始': 18, '计划结束': 18, '实际开始': 18, '实际结束': 18,
   '工单号': 30, '变更等级': 10, '现场负责人': 18, '现场负责人等级': 12,
-  MATCH_COLUMN: 12, '消息时间': 20, '合计': 8,
+  MATCH_COLUMN: 12, MULTI_COLUMN: 12, '消息时间': 20, '合计': 8,
 }
 _CENTER_COLUMNS = {'园区', '数据中心', '变更类型', '执行状态', '变更等级',
-                   '现场负责人等级', MATCH_COLUMN, '合计'}
+                   '现场负责人等级', MATCH_COLUMN, MULTI_COLUMN, '合计'}
 _CENTER_COLUMNS.update(TYPE_ORDER)
 _CENTER_COLUMNS.update(STATUS_ORDER)
 

@@ -1414,17 +1414,19 @@ async def get_change_notice_overview(
   from service.scheduled_task.change_notice import workflow as notice_workflow
 
   window = _change_notice_window(date)
+  meta: dict = {}
   try:
     events = await notice_workflow.collect_events(
-      window['start_s'], window['end_s'], None)
+      window['start_s'], window['end_s'], None, allow_stale=True, meta=meta)
   except RuntimeError as e:
     # 未配置园区群：返回空结果 + 说明，页面照常打开（不当成 500）
     return {'ok': True, 'data': {'date': window['key'], 'total': 0, 'parks': [],
-                                 'note': str(e)}}
+                                 'stale': False, 'note': str(e)}}
   groups = notice_build.overview(events)
   return {'ok': True, 'data': {
     'date': window['key'],
     'total': len(events),
+    'stale': meta.get('stale', False),
     'parks': [{'park': g['park'], 'total': g['total'],
                'by_type': g['by_type'], 'by_status': g['by_status'],
                'by_match': g['by_match']} for g in groups],
@@ -1447,7 +1449,7 @@ async def get_change_notice_records(
   try:
     # 与 overview 共用「全园区」缓存键，选园区时不再各算一遍（当天几十条，成本可忽略）
     events = await notice_workflow.collect_events(
-      window['start_s'], window['end_s'], None)
+      window['start_s'], window['end_s'], None, allow_stale=True)
   except RuntimeError as e:
     return {'columns': list(notice_build.PAGE_COLUMNS), 'records': [], 'note': str(e)}
   if park_name:
@@ -1471,7 +1473,7 @@ async def export_change_notices(
   """页面「导出 Excel」：按当前日期 + 园区导出明细与统计概览。
 
   与 overview/records 共用同一份 `collect_events`（含结果缓存），两 sheet：
-  明细 15 列（多一列等级匹配）、重点列带底色；定时/对话产出的 xlsx 仍是 14 列。
+  明细 16 列（多两列：等级匹配、多人作业）、重点列带底色；定时/对话产出的 xlsx 仍是 14 列。
   """
   from service.scheduled_task.change_notice import build as notice_build
   from service.scheduled_task.change_notice import workflow as notice_workflow

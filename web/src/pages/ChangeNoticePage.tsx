@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Download, Filter, Loader2, RefreshCw } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
 import { RecordsTable } from '@/components/RecordsTable';
@@ -43,8 +43,16 @@ const MATCH_DOT: Record<string, string> = {
   无法判定: 'bg-muted-foreground/50',
 };
 
+const MULTI_TONE: Record<string, string> = {
+  符合: 'bg-success/15 text-success',
+  不符合: 'bg-destructive/10 text-destructive',
+  未注明: 'bg-muted text-muted-foreground',
+};
+
 /** 固定园区筛选：与 CHANGE_NOTICE_FEISHU_PARK_CHATS 已配园区保持一致，新增园区需同步这里 */
 const PARKS = ['廊坊', '平湖AB', '佛山', '惠州', '重庆', '巴淡'];
+/** 旧快照时轮询 overview 的最多次数（每次间隔 6s） */
+const MAX_POLLS = 10;
 const PARK_OPTIONS: Opt[] = [
   { value: '', label: '全部园区' },
   ...PARKS.map((name) => ({ value: name, label: name })),
@@ -72,7 +80,11 @@ function DistributionCard({ title, order, tones, counts, loading }: {
     <Card className="p-4">
       <p className="mb-3 text-xs font-medium text-muted-foreground">{title}</p>
       {loading ? (
-        <Loader2 className="size-5 animate-spin text-muted-foreground" />
+        <div className="flex flex-wrap gap-1.5">
+          {[0, 1, 2].map((i) => (
+            <span key={i} className="h-6 w-16 animate-pulse rounded-full bg-muted" />
+          ))}
+        </div>
       ) : order.some((k) => counts[k]) ? (
         <div className="flex flex-wrap gap-1.5">
           {order.filter((k) => counts[k]).map((k) => (
@@ -96,17 +108,50 @@ export default function ChangeNoticePage() {
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  // 仅驱动 overview 重取（后台重算完成前轮询用），不动 records
+  const [overviewNonce, setOverviewNonce] = useState(0);
+
+  const pollRef = useRef(0);        // 已轮询次数
+  const wasStale = useRef(false);   // 上一次 overview 是否为旧快照
+
+  // 换日期时重置轮询状态
+  useEffect(() => {
+    pollRef.current = 0;
+    wasStale.current = false;
+  }, [date]);
 
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setLoading(true);
     setError('');
     getChangeNoticeOverview(date)
-      .then((d) => { if (alive) setOverview(d); })
+      .then((d) => {
+        if (!alive) return;
+        setOverview(d);
+        if (d.stale) {
+          // 旧快照：后台正在重算，轮询 overview 直到拿到最新（最多 MAX_POLLS 次）
+          wasStale.current = true;
+          if (pollRef.current < MAX_POLLS) {
+            timer = setTimeout(() => {
+              pollRef.current += 1;
+              setOverviewNonce((n) => n + 1);
+            }, 6000);
+          }
+        } else if (wasStale.current) {
+          // 后台重算完成：刷新一次明细，停止轮询
+          wasStale.current = false;
+          pollRef.current = 0;
+          setRefreshKey((k) => k + 1);
+        }
+      })
       .catch(() => { if (alive) { setOverview(null); setError('加载失败，请刷新重试'); } })
       .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [date, refreshKey]);
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, [date, refreshKey, overviewNonce]);
+
+  // 已有数据（含旧快照）时不再转圈，只有首次加载才出骨架
+  const skeleton = loading && !overview;
 
   // 选中园区时汇总只算该园区；否则全部合并
   const totals = useMemo(() => {
@@ -138,7 +183,7 @@ export default function ChangeNoticePage() {
       await downloadArtifact(
         changeNoticeExportUrl({ date, park }),
         `变更统计_${date}${suffix}.xlsx`,
-        60000,
+        150000,
       );
     } catch {
       setError('导出失败，请重试');
@@ -161,20 +206,33 @@ export default function ChangeNoticePage() {
                 {park || '全部园区'} · {date}
               </p>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-4xl font-semibold tracking-tight tabular-nums">
-                  {loading ? '—' : totals.total}
-                </span>
+                {skeleton ? (
+                  <span className="my-1 inline-block h-9 w-16 animate-pulse rounded-md bg-muted" />
+                ) : (
+                  <span className="text-4xl font-semibold tracking-tight tabular-nums">
+                    {totals.total}
+                  </span>
+                )}
                 <span className="text-sm text-muted-foreground">条变更</span>
               </div>
+              {skeleton && (
+                <p className="mt-2 max-w-md text-xs text-muted-foreground">
+                  正在统计群消息，首次加载需补全字段并核对负责人等级，约需 1 分钟…
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
               {MATCH_ORDER.map((m) => (
                 <div key={m} className="flex items-center gap-1.5">
                   <span className={cn('size-2 rounded-full', MATCH_DOT[m])} />
                   <span className="text-xs text-muted-foreground">{m}</span>
-                  <span className="text-sm font-semibold tabular-nums">
-                    {loading ? '—' : (totals.byMatch[m] ?? 0)}
-                  </span>
+                  {skeleton ? (
+                    <span className="inline-block h-4 w-6 animate-pulse rounded bg-muted" />
+                  ) : (
+                    <span className="text-sm font-semibold tabular-nums">
+                      {totals.byMatch[m] ?? 0}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
@@ -226,15 +284,15 @@ export default function ChangeNoticePage() {
         <div className="grid gap-3 sm:grid-cols-3">
           <DistributionCard
             title="变更类型" order={TYPE_ORDER} tones={TYPE_TONE}
-            counts={totals.byType} loading={loading}
+            counts={totals.byType} loading={skeleton}
           />
           <DistributionCard
             title="执行状态" order={STATUS_ORDER} tones={STATUS_TONE}
-            counts={totals.byStatus} loading={loading}
+            counts={totals.byStatus} loading={skeleton}
           />
           <DistributionCard
             title="等级匹配" order={MATCH_ORDER} tones={MATCH_TONE}
-            counts={totals.byMatch} loading={loading}
+            counts={totals.byMatch} loading={skeleton}
           />
         </div>
 
@@ -245,8 +303,14 @@ export default function ChangeNoticePage() {
               url={changeNoticeRecordsUrl({ date, park })}
               name="变更明细"
               adaptive
-              timeout={60000}
-              cellTones={{ 变更类型: TYPE_TONE, 执行状态: STATUS_TONE, 等级匹配: MATCH_TONE }}
+              timeout={150000}
+              loadingText="正在加载变更明细…"
+              cellTones={{
+                变更类型: TYPE_TONE,
+                执行状态: STATUS_TONE,
+                等级匹配: MATCH_TONE,
+                多人作业: MULTI_TONE,
+              }}
               emptyText="当天暂无变更记录"
             />
           </div>

@@ -11,6 +11,7 @@ from api.v1.stats import router as stats_router
 from api.v1.feedback import router as feedback_router
 from api.v1.scheduled_tasks import router as scheduled_tasks_router
 from api.v1.feishu import router as feishu_router
+from api.v1.feishu_risk import router as feishu_risk_router
 from api.v1.wechat import router as wechat_router
 from api.v1.skills import router as skills_router
 from api.v1.tools import router as tools_router
@@ -27,6 +28,7 @@ api_v1_router.include_router(stats_router, tags=['stats'])
 api_v1_router.include_router(feedback_router, tags=['feedback'])
 api_v1_router.include_router(scheduled_tasks_router, tags=['scheduled-tasks'])
 api_v1_router.include_router(feishu_router, tags=['feishu'])
+api_v1_router.include_router(feishu_risk_router, tags=['feishu-risk'])
 api_v1_router.include_router(wechat_router, tags=['wechat'])
 api_v1_router.include_router(skills_router, tags=['skills'])
 api_v1_router.include_router(tools_router, tags=['tools'])

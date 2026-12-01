@@ -1,7 +1,7 @@
 """日常变更统计 → 表格图片（飞书群推送用）。
 
 版式与 `xlsx.to_bytes_grouped` 的分组形态一致：园区色带整行 + 每个数据中心「首列纵向
-合并（rowspan）」+ 12 列明细；变更类型 / 执行状态按值上底色。色值复用 `xlsx`。
+合并（rowspan）」+ 13 列明细（末两列等级匹配、多人作业）；重点列按值上底色。色值复用 `xlsx`。
 """
 
 import html as _html
@@ -37,7 +37,7 @@ def _tone(column: str, value) -> str:
 
 
 def _metrics(rows: list[dict]) -> tuple[int, int]:
-  width = 1440
+  width = 1560
   height = 200 + len(rows) * 46
   return width, height
 

@@ -25,9 +25,13 @@ import certifi
 
 from config.redis_conn import redis_manager
 from config.settings import settings
+from service.channels import lark_ws_guard
 from service.channels.leader import LeaderLock
 
 logger = logging.getLogger(__name__)
+
+# 本进程 WS 槽位持有者名（与「隐患识别机器人」共用一份进程内哨兵）
+_BOT = 'agent'
 
 _main_loop: Optional[asyncio.AbstractEventLoop] = None
 _thread: Optional[threading.Thread] = None
@@ -102,16 +106,23 @@ def health_snapshot() -> dict:
   }
 
 
-def _ensure_ws(channel) -> None:
-  """确保 WS 线程在跑（成为 leader 时启动，线程异常退出后顺带自愈重连）。"""
+def _ensure_ws(channel) -> bool:
+  """确保 WS 线程在跑（成为 leader 时启动，线程异常退出后顺带自愈重连）。
+
+  返回 False 表示**本进程 WS 槽位已被另一个飞书机器人占用**（无法建 WS）——
+  调用方应让出本机器人的 leader 锁，交给别的 worker。
+  """
   global _thread
   if _thread is not None and _thread.is_alive():
-    return
+    return True
+  if not lark_ws_guard.claim(_BOT):
+    return False
   _ws_stop.clear()
   _thread = threading.Thread(
     target=_run_ws, args=(channel.build_event_handler,), daemon=True, name='feishu-ws',
   )
   _thread.start()
+  return True
 
 
 def _stop_ws() -> None:
@@ -151,6 +162,7 @@ def _stop_ws() -> None:
   _thread = None
   _ws_client = None
   _ws_loop = None
+  lark_ws_guard.release(_BOT)
 
 
 async def start() -> None:
@@ -186,10 +198,22 @@ async def _leader_loop() -> None:
   interval = settings.LARK_LEADER_TTL / 2
   while True:
     try:
+      # 本进程已在跑另一个飞书机器人（隐患识别）：不参与本机器人的选主，并让出
+      # 可能持有的 leader 锁，交给其它 worker —— 始终保持「一进程一 WS」。
+      if lark_ws_guard.held_by_other(_BOT):
+        if await asyncio.to_thread(_leader_lock.is_leader):
+          logger.warning('[Feishu] 本进程 WS 槽位被另一飞书机器人占用，让出 leader 锁')
+          await asyncio.to_thread(_leader_lock.release)
+        if _thread is not None and _thread.is_alive():
+          await asyncio.to_thread(_stop_ws)
+        await asyncio.sleep(interval)
+        continue
+
       is_leader = await asyncio.to_thread(_leader_lock.is_leader)
       if is_leader:
         await asyncio.to_thread(_leader_lock.renew)
-        _ensure_ws(channel)
+        if not _ensure_ws(channel):
+          await asyncio.to_thread(_leader_lock.release)
       else:
         # 锁被抢走/过期（进程假死 >TTL）时必须断开：否则两条 WS 同时在线，
         # 飞书把事件随机分派给其中一条，对话可能落到"已经不是 leader"的 worker
@@ -199,7 +223,8 @@ async def _leader_loop() -> None:
         acquired = await asyncio.to_thread(_leader_lock.try_acquire)
         if acquired:
           logger.info('[Feishu] 本 worker 成为飞书 leader，建立 WS 连接')
-          _ensure_ws(channel)
+          if not _ensure_ws(channel):
+            await asyncio.to_thread(_leader_lock.release)
     except asyncio.CancelledError:
       raise
     except Exception as e:
@@ -251,6 +276,7 @@ def _run_ws(event_handler_factory) -> None:
   finally:
     _ws_client = None
     _ws_loop = None
+    lark_ws_guard.release(_BOT)
     try:
       loop.close()
     except Exception:

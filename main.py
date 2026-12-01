@@ -183,6 +183,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
       logger.warning('飞书机器人启动失败: %s', e)
 
+  if settings.LARK_RISK_ENABLED:
+    try:
+      from service.feishu_risk.client import start as lark_risk_start
+      await lark_risk_start()
+    except Exception as e:
+      logger.warning('隐患识别机器人启动失败: %s', e)
+
   if settings.WECHAT_ENABLED:
     try:
       from service.wechat.client import start as wechat_start
@@ -245,6 +252,12 @@ async def lifespan(app: FastAPI):
     try:
       from service.feishu.client import shutdown as lark_shutdown
       await lark_shutdown()
+    except Exception:
+      pass
+  if settings.LARK_RISK_ENABLED:
+    try:
+      from service.feishu_risk.client import shutdown as lark_risk_shutdown
+      await lark_risk_shutdown()
     except Exception:
       pass
   if settings.WECHAT_ENABLED:

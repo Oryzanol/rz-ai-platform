@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
-  KeyRound, ShieldCheck, Bot, Copy, Check, MessageCircle,
+  KeyRound, ShieldCheck, Bot, Copy, Check, MessageCircle, ShieldAlert,
 } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,6 +8,9 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { getMgmtStatus, bindMgmtAccount, unbindMgmtAccount } from '@/api/auth';
 import { getFeishuStatus, connectFeishu, unbindFeishu } from '@/api/feishu';
+import {
+  getFeishuRiskStatus, connectFeishuRisk, unbindFeishuRisk,
+} from '@/api/feishuRisk';
 import { getWechatStatus, connectWechat, unbindWechat } from '@/api/wechat';
 import { copyText } from '@/lib/clipboard';
 
@@ -26,6 +29,10 @@ export default function AuthCenterPage() {
   const [larkName, setLarkName] = useState('');
   const [larkCode, setLarkCode] = useState('');
   const [copied, setCopied] = useState(false);
+  const [riskBound, setRiskBound] = useState(false);
+  const [riskName, setRiskName] = useState('');
+  const [riskCode, setRiskCode] = useState('');
+  const [riskCopied, setRiskCopied] = useState(false);
   const [wechatBound, setWechatBound] = useState(false);
   const [wechatName, setWechatName] = useState('');
   const [wechatCode, setWechatCode] = useState('');
@@ -51,6 +58,13 @@ export default function AuthCenterPage() {
         if (cancelled) return;
         setLarkBound(s.lark_bound);
         setLarkName(s.lark_name);
+      })
+      .catch(() => {});
+    getFeishuRiskStatus()
+      .then((s) => {
+        if (cancelled) return;
+        setRiskBound(s.lark_risk_bound);
+        setRiskName(s.lark_risk_name);
       })
       .catch(() => {});
     if (WECHAT_ENTRY_ENABLED) {
@@ -91,6 +105,33 @@ export default function AuthCenterPage() {
     const ok = await copyText(larkCode);
     setCopied(ok);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleGenerateRiskCode = async () => {
+    try {
+      const d = await connectFeishuRisk();
+      setRiskCode(d.code);
+    } catch {
+      showMsg('生成绑定码失败', 'error');
+    }
+  };
+
+  const handleUnbindRisk = async () => {
+    try {
+      await unbindFeishuRisk();
+      setRiskBound(false);
+      setRiskName('');
+      setRiskCode('');
+      showMsg('已解绑隐患识别机器人');
+    } catch {
+      showMsg('解绑失败', 'error');
+    }
+  };
+
+  const copyRiskCode = async () => {
+    const ok = await copyText(riskCode);
+    setRiskCopied(ok);
+    setTimeout(() => setRiskCopied(false), 2000);
   };
 
   const handleGenerateWechatCode = async () => {
@@ -184,6 +225,11 @@ export default function AuthCenterPage() {
             <p>
               绑定飞书机器人后，可在飞书群聊 @机器人 或私聊与 Agent 对话，并支持拉取群消息、总结
               群消息、查看私聊记录。绑定方式：生成一次性验证码后，把验证码直接发给飞书机器人即可完成绑定。
+            </p>
+            <p>
+              「隐患识别机器人」是另一个独立的飞书应用，仅提供图片隐患识别：在私聊里给它发一张图片，
+              即可返回隐患检测结果（不做问答 / 群总结）。绑定方式同上：生成一次性验证码后，把验证码
+              直接发给隐患识别机器人即可完成绑定。
             </p>
             {WECHAT_ENTRY_ENABLED && (
               <p>
@@ -303,6 +349,58 @@ export default function AuthCenterPage() {
                 ) : null}
                 <Button size="sm" onClick={handleGenerateCode}>
                   <Bot className="size-3.5" />
+                  生成绑定码
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* 隐患识别机器人绑定（另一个飞书应用，只做图片隐患识别） */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldAlert className="size-4" />
+              隐患识别机器人
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {riskBound ? (
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-foreground">
+                    已绑定隐患识别机器人{riskName ? `：${riskName}` : ''}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    在飞书私聊直接发送图片即可进行隐患识别
+                  </p>
+                </div>
+                <Button size="sm" variant="outline" onClick={handleUnbindRisk}>
+                  解绑
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  绑定后即可在飞书私聊给机器人发送图片进行隐患识别（只做图片隐患检测，不做问答）。
+                  点击生成一次性验证码，再到飞书私聊机器人直接发送即可完成绑定。
+                </p>
+                {riskCode ? (
+                  <div className="space-y-2">
+                    <p className="text-sm text-muted-foreground">
+                      把下方验证码直接发给隐患识别机器人即可完成绑定
+                    </p>
+                    <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
+                      <code className="flex-1 truncate text-sm font-mono">{riskCode}</code>
+                      <Button size="sm" variant="ghost" onClick={copyRiskCode}>
+                        {riskCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                        {riskCopied ? '已复制' : '复制'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+                <Button size="sm" onClick={handleGenerateRiskCode}>
+                  <ShieldAlert className="size-3.5" />
                   生成绑定码
                 </Button>
               </div>

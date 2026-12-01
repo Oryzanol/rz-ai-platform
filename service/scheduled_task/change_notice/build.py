@@ -28,12 +28,14 @@ MATCH_ORDER = ('符合', '不符合', '无法判定')
 MATCH_KEY = '__match'
 # 页面展示 / 页面导出用的可见列名（紧跟现场负责人等级）
 MATCH_COLUMN = '等级匹配'
+# 现场负责人是否多人作业（≥2 人才合规）；空值写「未注明」而非无法判定。紧跟等级匹配。
+MULTI_COLUMN = '多人作业'
 PAGE_COLUMNS = (*COLUMNS[:COLUMNS.index('现场负责人等级') + 1], MATCH_COLUMN,
-                *COLUMNS[COLUMNS.index('现场负责人等级') + 1:])
+                MULTI_COLUMN, *COLUMNS[COLUMNS.index('现场负责人等级') + 1:])
 # 分组表（图片 + 11:00/19:00 推送的分组 xlsx）专用列：去消息时间/实际起止/工单号，
-# 计划时间缺失回落实际，末列等级匹配。数据中心列另在首列，不计入这里。
+# 计划时间缺失回落实际，末两列等级匹配、多人作业。数据中心列另在首列，不计入这里。
 GROUPED_COLUMNS = ('变更类型', '维护事项', '执行状态', '计划开始', '计划结束',
-                   '变更等级', '现场负责人', '现场负责人等级', MATCH_COLUMN)
+                   '变更等级', '现场负责人', '现场负责人等级', MATCH_COLUMN, MULTI_COLUMN)
 _STATUS_RANK = {'已完成': 3, '已取消': 2, '进行中': 1}
 # 变更类型 → 现场负责人最低职级（中/高/紧急均要求中级；未标注无依据不判定）
 _REQUIRED_RANK = {'低风险变更': 1, '中风险变更': 2,
@@ -142,6 +144,14 @@ def match_of(type_: str, contact_level: str) -> str:
   return '符合' if max(ranks) >= required else '不符合'
 
 
+def multi_of(contact: str) -> str:
+  """现场负责人是否多人作业（≥2 名去重后的姓名算合规）。空值写「未注明」。"""
+  names = {n.strip() for n in (contact or '').split('、') if n.strip()}
+  if not names:
+    return '未注明'
+  return '符合' if len(names) >= 2 else '不符合'
+
+
 def to_rows(events: list[dict], *, with_match: bool = False) -> list[dict]:
   rows: list[dict] = []
   for ev in events:
@@ -164,6 +174,7 @@ def to_rows(events: list[dict], *, with_match: bool = False) -> list[dict]:
     }
     if with_match:
       row[MATCH_KEY] = match_of(row['变更类型'], row['现场负责人等级'])
+      row[MULTI_COLUMN] = multi_of(row['现场负责人'])
     rows.append(row)
   return rows
 
@@ -180,6 +191,7 @@ def group_view(row: dict) -> dict:
   planned_end = row.get('计划结束') or row.get('实际结束') or ''
   match = (row.get(MATCH_COLUMN) or row.get(MATCH_KEY)
            or match_of(row.get('变更类型', ''), row.get('现场负责人等级', '')))
+  multi = row.get(MULTI_COLUMN) or multi_of(row.get('现场负责人', ''))
   values = {
     '变更类型': row.get('变更类型', ''),
     '维护事项': row.get('维护事项', ''),
@@ -190,6 +202,7 @@ def group_view(row: dict) -> dict:
     '现场负责人': row.get('现场负责人', ''),
     '现场负责人等级': row.get('现场负责人等级', ''),
     MATCH_COLUMN: match,
+    MULTI_COLUMN: multi,
   }
   out.update(values)
   return out

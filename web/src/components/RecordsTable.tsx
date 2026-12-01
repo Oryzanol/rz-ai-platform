@@ -129,7 +129,7 @@ function PreviewImage({ url, title }: { url: string; title: string }) {
 export function RecordsTable(
   {
     url, name, adaptive = false, imageColumns = [], cellTones, rowAccent, emptyText, headerLeft,
-    timeout,
+    timeout, loadingText,
   }: {
     url: string; name: string; adaptive?: boolean; imageColumns?: string[];
     cellTones?: Record<string, Record<string, string>>;
@@ -137,6 +137,7 @@ export function RecordsTable(
     emptyText?: string;
     headerLeft?: ReactNode;
     timeout?: number;
+    loadingText?: string;
   },
 ) {
   const [data, setData] = useState<RecordsData | null>(null);
@@ -299,8 +300,9 @@ export function RecordsTable(
             {error}
           </div>
         ) : !data ? (
-          <div className="flex items-center justify-center p-6">
+          <div className="flex items-center justify-center gap-2 p-6">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
+            {loadingText && <span className="text-sm text-muted-foreground">{loadingText}</span>}
           </div>
         ) : !filtered.length ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-10 text-center">

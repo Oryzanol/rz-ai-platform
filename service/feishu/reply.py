@@ -46,9 +46,12 @@ def _check(response, action: str) -> None:
     )
 
 
-async def reply_card(message_id: str, text: str) -> Optional[str]:
-  """回复一张 markdown 卡片，返回卡片 message_id（供后续 patch）。"""
-  client = get_api_client()
+async def reply_card(message_id: str, text: str, client=None) -> Optional[str]:
+  """回复一张 markdown 卡片，返回卡片 message_id（供后续 patch）。
+
+  `client` 缺省用主机器人；隐患识别机器人传入它自己的 api client（跨租户）。
+  """
+  client = client or get_api_client()
   if not client:
     return None
   from lark_oapi.api.im.v1 import ReplyMessageRequest, ReplyMessageRequestBody
@@ -68,9 +71,9 @@ async def reply_card(message_id: str, text: str) -> Optional[str]:
   return getattr(data, 'message_id', None)
 
 
-async def reply_bind_card(message_id: str) -> None:
+async def reply_bind_card(message_id: str, client=None) -> None:
   """回复绑定输入卡片（未绑定用户引导）。"""
-  client = get_api_client()
+  client = client or get_api_client()
   if not client:
     return
   from lark_oapi.api.im.v1 import ReplyMessageRequest, ReplyMessageRequestBody
@@ -88,9 +91,9 @@ async def reply_bind_card(message_id: str) -> None:
   _check(response, 'reply_bind_card')
 
 
-async def create_card(chat_id: str, text: str) -> None:
+async def create_card(chat_id: str, text: str, client=None) -> None:
   """在目标会话里新发一张卡片（无 message_id 可回复时用）。"""
-  client = get_api_client()
+  client = client or get_api_client()
   if not client:
     return
   from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
@@ -108,9 +111,9 @@ async def create_card(chat_id: str, text: str) -> None:
   _check(response, 'create_card')
 
 
-async def update_card(message_id: str, text: str) -> None:
+async def update_card(message_id: str, text: str, client=None) -> None:
   """原地更新一张卡片的内容。"""
-  client = get_api_client()
+  client = client or get_api_client()
   if not client:
     return
   from lark_oapi.api.im.v1 import PatchMessageRequest, PatchMessageRequestBody
@@ -126,9 +129,9 @@ async def update_card(message_id: str, text: str) -> None:
   _check(response, 'update_card')
 
 
-async def create_file(chat_id: str, data: bytes, file_name: str) -> None:
+async def create_file(chat_id: str, data: bytes, file_name: str, client=None) -> None:
   """向目标会话发一个文件附件：先上传拿 file_key，再发 msg_type='file' 消息。"""
-  client = get_api_client()
+  client = client or get_api_client()
   if not client:
     return
   from lark_oapi.api.im.v1 import (
@@ -170,9 +173,9 @@ async def create_file(chat_id: str, data: bytes, file_name: str) -> None:
   _check(resp, 'create_file')
 
 
-async def create_image(chat_id: str, data: bytes) -> None:
+async def create_image(chat_id: str, data: bytes, client=None) -> None:
   """向目标会话发一张图片：先上传拿 image_key，再发 msg_type='image' 消息。"""
-  client = get_api_client()
+  client = client or get_api_client()
   if not client:
     return
   from lark_oapi.api.im.v1 import (

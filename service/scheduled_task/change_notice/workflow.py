@@ -40,9 +40,11 @@ _schema_ready = False
 # 结果缓存与单飞（同一时刻 overview + records 两个请求只算一次）
 _EVENTS_PREFIX = 'change:events:'
 _LOCK_PREFIX = 'change:events:lock:'
-_LOCK_TTL = 120
+# 锁 TTL 要盖住「冷算（最坏 ~95s）+ 等待窗口」，否则锁会中途过期、等待方再抢到锁又算一遍
+_LOCK_TTL = 240
 _WAIT_POLL = 0.5
-_WAIT_MAX = 30.0
+# 等待方上限必须大于冷算最坏耗时（~95s），否则并发第二路等不到就绕过锁重算，冷算被打成两份
+_WAIT_MAX = 180.0
 _RELEASE_LUA = (
   "if redis.call('get', KEYS[1]) == ARGV[1] then"
   " return redis.call('del', KEYS[1]) else return 0 end"
@@ -205,7 +207,7 @@ def _lock_release(key: str, token: str) -> None:
 
 
 async def _wait_cache(key: str) -> list[dict] | None:
-  """等别的请求算完并写缓存（最多约 30s，等不到就自己算）。"""
+  """等别的请求算完并写缓存（最多 `_WAIT_MAX` 秒，等不到就自己算）。"""
   deadline = time.monotonic() + _WAIT_MAX
   while True:
     events = _cache_get(key)
@@ -214,6 +216,60 @@ async def _wait_cache(key: str) -> list[dict] | None:
     if time.monotonic() >= deadline:
       return None
     await asyncio.sleep(_WAIT_POLL)
+
+
+# ── stale-while-revalidate：后台重算（页面先拿旧快照，重算不占请求路径）──
+# 强引用防止任务被 GC；同一 day|parks_key 同时只允许一个后台重算。
+_BG_TASKS: set[asyncio.Task] = set()
+_BG_RUNNING: set[str] = set()
+
+
+def _schedule_refresh(day: str, parks_key: str, start_s: int, end_s: int,
+                      parks: list[str] | None, chat_ids: list[str]) -> None:
+  """排一个后台重算（已有同 key 任务在跑则跳过，不建协程以免未 await 警告）。"""
+  marker = f'{day}|{parks_key}'
+  if marker in _BG_RUNNING:
+    return
+  _BG_RUNNING.add(marker)
+  task = asyncio.create_task(
+    _background_refresh(marker, day, parks_key, start_s, end_s, parks, chat_ids))
+  _BG_TASKS.add(task)
+
+  def _done(_t):
+    _BG_TASKS.discard(_t)
+    _BG_RUNNING.discard(marker)
+
+  task.add_done_callback(_done)
+
+
+async def _background_refresh(marker: str, day: str, parks_key: str,
+                              start_s: int, end_s: int,
+                              parks: list[str] | None,
+                              chat_ids: list[str]) -> None:
+  """后台重算并落缓存/快照。抢不到锁（别人在算 / Redis 不可用）直接放弃；全程只记日志。"""
+  try:
+    # 重取一次水位：后台算的这段时间可能又进了新消息，按最新水位落库才对得上
+    count, max_id = await asyncio.to_thread(
+      change_source.message_stats, start_s, end_s, chat_ids)
+    key = _events_key(day, parks, count, max_id)
+  except Exception as e:
+    logger.warning('[ChangeNotice] 后台重算取水位失败 day=%s: %s', day, e)
+    return
+  if not key:
+    return
+  token = _lock_acquire(key)
+  if not token:  # '' = 别人在算 / None = Redis 不可用，均放弃（下次请求会再触发）
+    return
+  try:
+    events = await _compute(start_s, end_s, parks)
+    _cache_put(key, events)
+    await store.save(day, parks_key, count, max_id, events)
+    logger.info('[ChangeNotice] 后台重算完成 day=%s count=%s rows=%s',
+                day, count, len(events))
+  except Exception:
+    logger.exception('[ChangeNotice] 后台重算失败 day=%s', day)
+  finally:
+    _lock_release(key, token)
 
 
 def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> list[dict]:
@@ -260,7 +316,9 @@ async def _compute(start_s: int, end_s: int,
 
 
 async def collect_events(start_s: int, end_s: int,
-                         parks: list[str] | None = None) -> list[dict]:
+                         parks: list[str] | None = None, *,
+                         allow_stale: bool = False,
+                         meta: dict | None = None) -> list[dict]:
   """读库解析 →（确定性取不到时）模型补字段 → 配对去重。
 
   页面/对话/定时/CLI 共用这一个口径：模型兜底只在 `parse` 记下未识别的
@@ -272,10 +330,20 @@ async def collect_events(start_s: int, end_s: int,
   且版本一致就直接复用（历史日期的数据不再变，因此第二次起秒开）。水位变了才重算。
   页面 overview 与 records 并发发出时由单飞锁保证只算一次，另一个等结果。
   Redis / Mongo 不可用一律照常计算。
+
+  `allow_stale=True`（页面用）：Mongo 有快照但水位（count/max_id）已变时，**先返回
+  旧快照**并排一个后台重算，把慢路径移出请求；`meta['stale']` 标是否旧值（页面据此
+  轮询、重算完再刷新）。默认 `False`（定时任务 / 导出 / cli）：水位变了就同步重算，
+  保证拿到最新。
   """
+  def _mark(stale: bool) -> None:
+    if meta is not None:
+      meta['stale'] = stale
+
   mapping = config.park_chat_map(parks)
   if not mapping:
     raise RuntimeError('未配置 CHANGE_NOTICE_FEISHU_PARK_CHATS')
+  chat_ids = list(mapping.values())
 
   day = _day_of(start_s)
   parks_key = _parks_key(parks)
@@ -284,12 +352,13 @@ async def collect_events(start_s: int, end_s: int,
   count = max_id = None
   try:
     count, max_id = await asyncio.to_thread(
-      change_source.message_stats, start_s, end_s, list(mapping.values()))
+      change_source.message_stats, start_s, end_s, chat_ids)
     key = _events_key(day, parks, count, max_id)
   except Exception as e:
     logger.warning('[ChangeNotice] 取数据水位失败（本次不缓存）: %s', e)
 
   if not key:
+    _mark(False)
     return await _compute(start_s, end_s, parks)
 
   async def compute_persist() -> list[dict]:
@@ -301,27 +370,41 @@ async def collect_events(start_s: int, end_s: int,
 
   cached = _cache_get(key)
   if cached is not None:
+    _mark(False)
     return cached
 
   stored = await store.get(day, parks_key)
-  if (stored is not None and stored.get('count') == count
-      and stored.get('max_id') == max_id):
-    _cache_put(key, stored['events'])
-    return stored['events']
+  if stored is not None:
+    if (stored.get('count') == count and stored.get('max_id') == max_id):
+      _cache_put(key, stored['events'])
+      _mark(False)
+      return stored['events']
+    if allow_stale:
+      # 水位变了：先给旧快照，后台按最新水位重算（重算完再打开 / 轮询即最新）
+      _mark(True)
+      _schedule_refresh(day, parks_key, start_s, end_s, parks, chat_ids)
+      return stored['events']
 
   token = _lock_acquire(key)
   if token:
     try:
-      return await compute_persist()
+      events = await compute_persist()
     finally:
       _lock_release(key, token)
+    _mark(False)
+    return events
   if token is None:
-    return await compute_persist()
+    events = await compute_persist()
+    _mark(False)
+    return events
   # 另一个请求正在算：等它的结果，等不到再自己算一次（fail-open）
   cached = await _wait_cache(key)
   if cached is not None:
+    _mark(False)
     return cached
-  return await compute_persist()
+  events = await compute_persist()
+  _mark(False)
+  return events
 
 
 def summary_text(window: dict, rows: list[dict], groups: list[dict],

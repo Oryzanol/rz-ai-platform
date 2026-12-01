@@ -433,12 +433,13 @@ LLM 需要做全量/统计/聚合/报告时，数据先物化到沙箱（原始�
   调模型闸放宽为「`unknown` 非空 **或** 有负责人标签却没解析出姓名」。
   边界：人从 2026-11-19 才按新流程发，更早日期为空；惠州（维修格式）恒 0、佛山起点后暂无
   方括号报文（历史 8 条在 11-17 前）、巴淡/平湖D 单量少或群未配置。详见 `docs/features/daily-change-notice.md`
-  **变更通知合规周报 PDF**（分析报告 · `changenotice__nationwide__weekly`）：同源取数出可下载 PDF，
+  **变更分析报告 PDF**（`changenotice__nationwide__weekly`）：同源取数出可下载 PDF，
   走 `change_notice/weekly_report.py`（`runner` 按 `changenotice__` 前缀早分支；类型 id 无下划线，与
   `change_notice__` 族互不吞并）。合规判定是可扩展规则表 `compliance.RULES`（加规则只追加一项）：① 发送
   晚于计划开始 ② 当日未发开始 ③ 当日 19:00 前未发送结束通知（「当日」＝开始变更那天，锚点取开始
   通知，缺则回退计划/实际开始；未结束/进行中也判不合规，19:00 整点算合规）；缺数据判「无法判定」不
   臆造。判定依赖 `build._merge` 内部键 `has_start`/`start_msg_time`/`has_end`/`end_msg_time`（不进输出列）。
+  **变更工单（`change__*`）已停用**（`TICKETS` 里 `periods: ()`，启动时 `disable_stale_system_tasks()` 停用不删除；停用只停「生成」，其**历史 run 仍出现在报告页列表**、已停用预设不进「执行清单」、也能凭 run_id 下载）；报告页「变更统计」类型下只剩本 changenotice 统计分析，PDF/任务名仍「变更分析」。
 - skills — 纯本地文档能力（`skills/` 目录），无外部 API 依赖；用户自建技能运行期写入 `skills/users/`
 - Coze Studio — 独立 Go 服务，后台 API 代理调用 (配置了但 `service/coze_proxy/` 未实现)
 - LLM — OpenAI 兼容 API，视觉模型默认 `qwen3.5-vl`，对话模型默认 `qwen3.5`

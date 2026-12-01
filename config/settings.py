@@ -948,6 +948,16 @@ class Settings(BaseSettings):
   LARK_ARTIFACT_TOKEN_TTL: int = 3600  # 产物下载链接有效期（秒）
   LARK_LEADER_TTL: int = 30            # 多 worker 选主锁 TTL（秒）
 
+  # ==================== 隐患识别机器人（第二个飞书应用，跨租户） ====================
+  # 独立于上面的主机器人：不同飞书组织下的另一个自建应用，只做「私聊发图 → 隐患检测」。
+  LARK_RISK_ENABLED: bool = False          # 总开关，默认关闭
+  LARK_RISK_APP_ID: str = ''               # 新应用的 App ID
+  LARK_RISK_APP_SECRET: str = ''           # 新应用的 App Secret
+  LARK_RISK_VERIFICATION_TOKEN: str = ''   # 事件订阅 Verification Token（长连接未开加密留空）
+  LARK_RISK_ENCRYPT_KEY: str = ''          # 事件订阅 Encrypt Key（长连接未开加密留空）
+  LARK_RISK_CONNECT_CODE_TTL: int = 600    # 一次性绑定码有效期（秒）
+  LARK_RISK_LEADER_TTL: int = 30           # 多 worker 选主锁 TTL（秒）
+
   # ==================== 个人微信 iLink 机器人（ClawBot） ====================
   WECHAT_ENABLED: bool = False         # 总开关，默认关闭
   WECHAT_BOT_TOKEN: str = ''           # 扫码拿到的 bot_token（会过期，errcode -14 需重扫）；
