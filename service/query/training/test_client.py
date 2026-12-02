@@ -151,6 +151,26 @@ class TrainingAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen), 4)
         self.assertEqual(seen[0].url, seen[-1].url)
 
+    async def test_reuses_management_credentials_and_derives_matching_exchange_host(self):
+        def handler(req):
+            if req.url.path.endswith('/user/login/v1'):
+                self.assertEqual(str(req.url), 'http://192.168.1.10/center/user/login/v1')
+                self.assertEqual(json.loads(req.content), {'user':'service-user','password':'service-password'})
+                return httpx.Response(200,json={'code':1,'data':{'token':'management','user':{'kingdeeUid':'123'}}})
+            if '/user/dandang/user/token/' in req.url.path:
+                self.assertEqual(str(req.url), 'http://192.168.1.10/center/user/dandang/user/token/123')
+                return httpx.Response(200,json={'code':1,'data':'training'})
+            return httpx.Response(200,json={'code':0,'data':{'ok':True}})
+        s=self.settings(TRAINING_AUTH_MODE='mgmt_person',TRAINING_USERNAME='',TRAINING_PASSWORD='',
+            MGMT_USERNAME='service-user',MGMT_PASSWORD='service-password',MGMT_BASE_URL='http://192.168.1.10/center',
+            TRAINING_LOGIN_URL='',TRAINING_ALLOW_PRIVATE_HTTP_LOGIN=True,TRAINING_LOGIN_USER_FIELD='user',
+            TRAINING_LOGIN_PASSWORD_FIELD='password',TRAINING_LOGIN_TOKEN_PATH='data.token',TRAINING_LOGIN_SUCCESS_CODE=1)
+        c=from_settings(s,transport=httpx.MockTransport(handler))
+        self.assertEqual(await c.get(PATH),{'ok':True})
+        s.TRAINING_USERNAME='dedicated-user'
+        c=from_settings(s,transport=httpx.MockTransport(handler))
+        with self.assertRaises(TrainingError): await c.get(PATH)
+
     async def test_private_http_opt_in_and_public_http_rejection(self):
         for url, allowed in [('http://192.168.88.18/login', False),
                              ('http://8.8.8.8/login', True), ('http://example.test/login', True)]:
