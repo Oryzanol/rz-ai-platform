@@ -57,6 +57,7 @@ export interface PresetRun {
   period_label: string;    // 2026 第 41 周 / 2026 年 9 月
   period_type_label: string; // 每周 / 每月（行标题用；与期号 period_label 不同义）
   teaser: string;          // 一句话摘要（列表行当 excerpt 用；后端只取一句，不回整段回复）
+  report_navigation?: { title: string; page: number; anchor: string; level: number }[];
 }
 
 export interface PresetFilter {

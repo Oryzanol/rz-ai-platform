@@ -115,6 +115,7 @@ class ScheduledTaskRun(BaseModel):
   # 免得为了拿数字在列表接口里逐个打开 xlsx（2026-10-27 加）
   check_counts: dict[str, int] = {}
   artifact_urls: list[str] = []  # 产物下载 URL（/api/v1/chat/agent/artifacts/...）
+  report_navigation: list[dict] = []  # report headings and their PDF page destinations
   error: str = ''
   duration_ms: int = 0
   created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

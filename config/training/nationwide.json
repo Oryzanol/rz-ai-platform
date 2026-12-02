@@ -1,0 +1,326 @@
+[
+  {
+    "name": "廊坊 / A1",
+    "category_id": "2594306174740333565",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594306174740333565&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594306174740333565&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A1"
+  },
+  {
+    "name": "廊坊 / A2",
+    "category_id": "2594306183330268158",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594306183330268158&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594306183330268158&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A2"
+  },
+  {
+    "name": "廊坊 / A3",
+    "category_id": "2594306231648650237",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594306231648650237&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594306231648650237&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A3"
+  },
+  {
+    "name": "廊坊 / A5",
+    "category_id": "2594310820821206014",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310820821206014&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310820821206014&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A5"
+  },
+  {
+    "name": "廊坊 / A6",
+    "category_id": "2594310830484882429",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310830484882429&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310830484882429&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A6"
+  },
+  {
+    "name": "廊坊 / A7",
+    "category_id": "2594310839074817022",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310839074817022&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310839074817022&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A7"
+  },
+  {
+    "name": "廊坊 / A8",
+    "category_id": "2594310851959718909",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310851959718909&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310851959718909&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A8"
+  },
+  {
+    "name": "廊坊 / A9",
+    "category_id": "2594310860549653502",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310860549653502&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310860549653502&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A9"
+  },
+  {
+    "name": "廊坊 / A10",
+    "category_id": "2594310866992104445",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310866992104445&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310866992104445&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A10"
+  },
+  {
+    "name": "廊坊 / A11",
+    "category_id": "2594310877729522686",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310877729522686&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310877729522686&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A11"
+  },
+  {
+    "name": "廊坊 / A12",
+    "category_id": "2594310885245715453",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310885245715453&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310885245715453&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A12"
+  },
+  {
+    "name": "廊坊 / A18",
+    "category_id": "2594310267844166653",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594310267844166653&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594310267844166653&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "A18"
+  },
+  {
+    "name": "廊坊 / 安全分部",
+    "category_id": "2594311121468916733",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594311121468916733&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594311121468916733&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "安全分部"
+  },
+  {
+    "name": "廊坊 / 综合部",
+    "category_id": "2594311224548131838",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594311224548131838&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594311224548131838&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "综合部"
+  },
+  {
+    "name": "廊坊 / 客户服务部",
+    "category_id": "2594305824700498942",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594305824700498942&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594305824700498942&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "客户服务部"
+  },
+  {
+    "name": "廊坊 / 技术保障部",
+    "category_id": "2594305816110564349",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2594305816110564349&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2594305816110564349&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "技术保障部"
+  },
+  {
+    "name": "廊坊 / 运维部",
+    "category_id": "2598589222428345341",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2598589222428345341&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2598589222428345341&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "运维部"
+  },
+  {
+    "name": "廊坊 / 运营监控中心",
+    "category_id": "2643412676876698622",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2643412676876698622&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2643412676876698622&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "运营监控中心"
+  },
+  {
+    "name": "廊坊 / 润禾科技",
+    "category_id": "2616757661013640189",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2616757661013640189&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2616757661013640189&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "润禾科技"
+  },
+  {
+    "name": "廊坊 / B1分部-M4分组",
+    "category_id": "2696929430747481085",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2696929430747481085&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2696929430747481085&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "B1分部-M4分组"
+  },
+  {
+    "name": "廊坊 / B1分部-M1分组",
+    "category_id": "2678121446835799037",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2678121446835799037&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2678121446835799037&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "B1分部-M1分组"
+  },
+  {
+    "name": "廊坊 / IT运维部",
+    "category_id": "2694873936709026813",
+    "declared_empty": true,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2694873936709026813&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2694873936709026813&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "IT运维部"
+  },
+  {
+    "name": "廊坊 / B1分部-M2模组",
+    "category_id": "2690255283497731069",
+    "declared_empty": false,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2690255283497731069&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2690255283497731069&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "B1分部-M2模组"
+  },
+  {
+    "name": "廊坊 / B1分部-M3模组",
+    "category_id": "2696929395314001917",
+    "declared_empty": true,
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2696929395314001917&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2696929395314001917&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "park": "廊坊",
+    "department": "B1分部-M3模组"
+  },
+  {
+    "park": "平湖",
+    "department": "A1",
+    "name": "平湖 / A1",
+    "category_id": "2597828418363982845",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2597828418363982845&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2597828418363982845&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "平湖",
+    "department": "A2",
+    "name": "平湖 / A2",
+    "category_id": "2597828433396368382",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2597828433396368382&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2597828433396368382&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "平湖",
+    "department": "B1-M1M2",
+    "name": "平湖 / B1-M1M2",
+    "category_id": "2659738079497032701",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2659738079497032701&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2659738079497032701&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "平湖",
+    "department": "B1-M3M4",
+    "name": "平湖 / B1-M3M4",
+    "category_id": "2665646774454061053",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2665646774454061053&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2665646774454061053&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "惠州",
+    "department": "A1",
+    "name": "惠州 / A1",
+    "category_id": "2597828478493524989",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2597828478493524989&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2597828478493524989&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "惠州",
+    "department": "A2",
+    "name": "惠州 / A2",
+    "category_id": "2597828493525910526",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2597828493525910526&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2597828493525910526&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "惠州",
+    "department": "A3分部",
+    "name": "惠州 / A3分部",
+    "category_id": "2690519634439832573",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2690519634439832573&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2690519634439832573&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "佛山",
+    "department": "A1",
+    "name": "佛山 / A1",
+    "category_id": "2597828450576237565",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2597828450576237565&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2597828450576237565&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "佛山",
+    "department": "A2",
+    "name": "佛山 / A2",
+    "category_id": "2597828463461139454",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2597828463461139454&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2597828463461139454&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "佛山",
+    "department": "A3分部",
+    "name": "佛山 / A3分部",
+    "category_id": "2690696563470107645",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2690696563470107645&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2690696563470107645&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "重庆",
+    "department": "A1",
+    "name": "重庆 / A1",
+    "category_id": "2632530164977764349",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2632530164977764349&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2632530164977764349&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  },
+  {
+    "park": "重庆",
+    "department": "A2分部",
+    "name": "重庆 / A2分部",
+    "category_id": "2690696480791987197",
+    "annual_url": "https://api.ddbes.com/training/backend/v1/year-plan-table/index?categoryId=2690696480791987197&year=2026&page=1&size=10000&trainingTarget=&projectName_keyword=&discipline=&bigCategory=",
+    "activities_url": "https://api.ddbes.com/training/backend/v1/plan/index?categoryIds=2690696480791987197&page=1&size=10&startTime=2026-12-01%2000:00:00&endTime=2027-01-01%2000:00:00&isMyCreated=false&planStatus=0&name_keyword=&isRecursion=true",
+    "declared_empty": false
+  }
+]

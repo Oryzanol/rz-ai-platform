@@ -125,7 +125,7 @@ async def list_report_presets(
   request: Request,
   offset: int = Query(0, ge=0),
   limit: int = Query(20, ge=1, le=200),
-  ticket_type: str = Query('', description='按工单类型筛：change/breakdown/question/event/threshold'),
+  ticket_type: str = Query('', description='按工单类型筛：change/breakdown/question/event/threshold/training'),
   space: str = Query('', description='按空间筛：nationwide / by_park'),
   period: str = Query('', description='按周期筛：weekly / monthly'),
   park: str = Query('', description='按园区筛：nationwide 或园区短名（如 廊坊）'),
@@ -203,6 +203,7 @@ async def list_report_presets(
       'period_type_label': meta.get('period_label', ''),
       # 一句话摘要（见 `_teaser`）：列表每行要有内容预览才扫得动，不给整段 final_reply
       'teaser': _teaser(r.final_reply),
+      'report_navigation': r.report_navigation,
     })
   return {'ok': True, 'data': {'presets': presets, 'runs': runs_out, 'total': total,
                               'status_counts': status_counts}}
