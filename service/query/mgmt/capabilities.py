@@ -36,6 +36,7 @@ query_change_ticket_detail / query_supplier_ticket_detail / query_threshold_tick
 - mgmt.query_device_major（设备专业类别，供配电/制冷/智能化）
 - mgmt.query_device_type（设备类型列表，分页，支持名称关键字/专业过滤）
 - mgmt.query_company_list（公司列表，取 company_id 的前置步骤）
+- mgmt.query_company_headcount（各公司在编人数，组合能力：服务端聚合每公司人数+全国合计，勿逐部门相加）
 - mgmt.query_user_list（部门人员列表，按部门分页，返回 uid 供后续查人）
 - mgmt.query_dept_list（公司下的部门列表，companyId 默认当前登录用户所属公司，服务账号回退）
 - mgmt.query_mindmap（运维管理体系/思维导图树，file_id 必填）
@@ -876,6 +877,8 @@ CAPABILITIES: tuple[Capability, ...] = (
       'query_person_by_name（按姓名跨部门模糊查人）。'
       '**仅单页明细**：每次调用返回一页（默认 20 条）；需要统计全量分布/汇总/占比'
       '（如「部门人员专业分布」）时，改用 analysis_load 物化全量后再聚合。'
+      '**统计各公司/各园区「总人数」（如全国各公司人数、哪个园区人最多）一律用 '
+      'query_company_headcount（一次返回每公司人数+全国合计），不要逐部门调本工具再相加。**'
     ),
     params={
       'dept_id': '部门 id，必填；默认当前登录用户所属部门（ownDeptId，服务账号回退技术保障部），用户明确部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id）',
@@ -883,6 +886,25 @@ CAPABILITIES: tuple[Capability, ...] = (
       'page': '页码，默认 1',
       'page_size': '每页条数，默认 20',
     },
+    category='org',
+    domain='person',
+    kind='资源',
+  ),
+  Capability(
+    id='mgmt.query_company_headcount',
+    name='查询各公司在编人数',
+    description=(
+      '按公司统计**在编人数**：一次调用返回每个公司/园区的在编人数，并给出**全国合计**。'
+      '适用于「全国各公司人数」「各园区有多少人」「全公司/全集团总人数」「哪个公司人最多」'
+      '「各园区人力对比」等**按公司/园区统计人数**的场景。'
+      '**这是查人数汇总的唯一口径，一次即出全量**：只需人数时**必须用本工具**——'
+      '**不要**先用 query_company_list 逐公司、再 query_dept_list 逐部门、再逐个 '
+      'query_user_list 读 count 相加（那会把一轮对话变成几十次工具调用，很容易撞工具频次上限'
+      '被中止整轮）。只有确实需要**某个部门的人员明细/名单**（姓名、工号、专业等）时才用 '
+      'query_user_list。无参数，返回 records（每个公司含 company_id/company_name/'
+      'garden_name/dept_count/headcount）+ total（全国合计）+ companies（公司数）。'
+    ),
+    params={},
     category='org',
     domain='person',
     kind='资源',

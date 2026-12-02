@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowUpRight, BarChart3, Download, FileSpreadsheet, Loader2, Moon, RefreshCw,
+  ArrowUpRight, BarChart3, ChevronRight, Download, FileSpreadsheet, Loader2, Moon, RefreshCw,
   Sun, XCircle,
 } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
@@ -59,6 +59,25 @@ async function saveIncidentFiles(items: IncidentParkRun[]): Promise<void> {
   }
 }
 
+/** 班次图标与色调（顶卡与期卡共用，保证同一班次两处长得一样）。 */
+function shiftVisual(kind: string) {
+  if (kind === 'night') {
+    return { Icon: Moon, chip: 'bg-primary/10 text-primary' };
+  }
+  if (kind === 'day') {
+    return { Icon: Sun, chip: 'bg-warning/15 text-warning' };
+  }
+  return { Icon: BarChart3, chip: 'bg-chart-3/15 text-chart-3' };
+}
+
+/** 期次状态：失败优先，其次看有没有可打开的成功产物。 */
+function periodStatus(p: IncidentPeriod) {
+  const openable = p.parks.some((x) => x.status === 'success');
+  if (p.failed > 0) return { openable, text: `${p.failed} 个任务失败`, variant: 'destructive' as const };
+  if (openable) return { openable, text: '可查看', variant: 'outline' as const };
+  return { openable, text: '无产物', variant: 'outline' as const };
+}
+
 /**
  * 顶部大卡：数据中心事件统计表（飞书园区群通报）最近一期。
  * 没有产出时也保留这张卡，用说明文案代替数字（否则页面顶部会空一块）。
@@ -80,26 +99,19 @@ function IncidentHero({
           <Badge variant="outline">尚无产出</Badge>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-          以飞书园区群通报（速报 + 首报）为入口，关联告警与处置工单补全原因、进展与处理时长，
-          全部园区合并成一张班次表（白班 / 夜班）。定时产出开启后每班结束（09:00 夜班 /
-          18:00 白班）自动生成。
+          每班结束（09:00 夜班 / 18:00 白班）自动汇总上一班次的事件，也可以在日程里手动触发一次生成。
         </p>
       </div>
     );
   }
 
-  // 班次类型与期卡同源（period_key 后缀），图标/色调也照期卡来，两处说的是同一班次
   const meta = shiftMeta(period);
-  const Icon = meta.kind === 'night' ? Moon : meta.kind === 'day' ? Sun : BarChart3;
-  const chip = meta.kind === 'night'
-    ? 'bg-primary/10 text-primary'
-    : meta.kind === 'day' ? 'bg-warning/15 text-warning' : 'bg-chart-3/15 text-chart-3';
+  const { Icon, chip } = shiftVisual(meta.kind);
   const title = `数据中心事件统计表${meta.label ? ` · ${meta.label}` : ''}`;
   const windowText = meta.window || period.window;
-
-  const downloadable = period.parks.filter((p) => p.status === 'success' && p.files.length > 0);
-  // 没有成功产物时后端合并接口会 404，卡片也就不该可点
-  const canOpen = downloadable.length > 0;
+  const { openable: canOpen } = periodStatus(period);
+  const firedAt = period.parks.find((p) => p.triggered_at)?.triggered_at;
+  const firedTime = firedAt ? fmtShort(firedAt).slice(-5) : '';
 
   const open = () => onOpen(period);
 
@@ -117,23 +129,19 @@ function IncidentHero({
         canOpen && 'group cursor-pointer transition-all hover:border-primary/40 hover:shadow-md',
       )}
     >
-      <div className="flex flex-col gap-5 xl:flex-row xl:items-center">
-        <div className="min-w-0 flex-1 space-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className={cn('flex size-8 items-center justify-center rounded-lg', chip)}>
               <Icon className="size-4" />
             </span>
             <span className="text-base font-semibold">{title}</span>
             <span className="text-sm tabular-nums text-muted-foreground">{meta.day}</span>
-            {period.failed > 0 && <Badge variant="destructive">{period.failed} 个任务失败</Badge>}
           </div>
           {windowText && (
-            <p className="text-xs tabular-nums text-muted-foreground/80">{windowText}</p>
+            <p className="mt-2 text-xs tabular-nums text-muted-foreground">{windowText}</p>
           )}
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            以园区群速报 / 首报为入口，关联告警与处置工单补全原因、进展与处理时长
-          </p>
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <div className="mt-3 flex items-baseline gap-2">
             <span className="text-4xl font-semibold tracking-tight tabular-nums">
               {period.total_count}
             </span>
@@ -141,9 +149,19 @@ function IncidentHero({
           </div>
         </div>
 
-        <div className="flex shrink-0 gap-2 xl:flex-col">
+        <div className="flex flex-col items-start gap-2 sm:items-end">
+          {period.failed > 0 ? (
+            <Badge variant="destructive"><XCircle className="size-3" />{period.failed} 个任务失败</Badge>
+          ) : canOpen ? (
+            <Badge variant="outline">可查看</Badge>
+          ) : (
+            <Badge variant="outline">无产物</Badge>
+          )}
+          {firedTime && (
+            <span className="text-xs tabular-nums text-muted-foreground">生成于 {firedTime}</span>
+          )}
           {canOpen && (
-            <span className="hidden items-center justify-end gap-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 xl:flex">
+            <span className="flex items-center gap-0.5 text-xs font-medium text-muted-foreground transition-colors group-hover:text-primary">
               查看明细 <ArrowUpRight className="size-3.5" />
             </span>
           )}
@@ -153,69 +171,104 @@ function IncidentHero({
   );
 }
 
-/** 近期期次：一行一期，点开看当期的合并明细（与顶部大卡同一个看板）。 */
-function PeriodRows({
+/** 近期期次：一期一张卡，点开看当期的合并明细（与顶部大卡同一个看板）。 */
+function PeriodCards({
   periods, onOpen,
 }: {
   periods: IncidentPeriod[];
   onOpen: (period: IncidentPeriod) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-card">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/30 text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 text-left font-medium">期次</th>
-            <th className="hidden px-3 py-2 text-left font-medium lg:table-cell">窗口</th>
-            <th className="px-3 py-2 text-right font-medium">事件数</th>
-            <th className="px-3 py-2 text-right font-medium">状态</th>
-          </tr>
-        </thead>
-        <tbody>
-          {periods.map((p) => {
-            const meta = shiftMeta(p);
-            const count = p.parks.filter((x) => x.status === 'success').length;
-            const openable = count > 0;
-            return (
-              <tr
-                key={p.period_key}
-                tabIndex={openable ? 0 : undefined}
-                onClick={openable ? () => onOpen(p) : undefined}
-                onKeyDown={openable ? (e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(p); }
-                } : undefined}
-                className={cn(
-                  'border-t border-border',
-                  openable ? 'cursor-pointer transition-colors hover:bg-muted/40' : 'opacity-70',
-                )}
-              >
-                <td className="px-3 py-2.5 whitespace-nowrap">
-                  <span className="font-medium">{meta.label || '期次'}</span>
-                  <span className="ml-1.5 tabular-nums text-muted-foreground">{meta.day}</span>
-                </td>
-                <td className="hidden px-3 py-2.5 text-xs tabular-nums text-muted-foreground lg:table-cell">
-                  {meta.window || p.window || '—'}
-                </td>
-                <td className="px-3 py-2.5 text-right text-base font-semibold tabular-nums">
-                  {p.total_count}
-                </td>
-                <td className="px-3 py-2.5 text-right">
-                  {p.failed > 0 ? (
-                    <Badge variant="destructive"><XCircle className="size-3" />{p.failed} 失败</Badge>
-                  ) : openable ? (
-                    <Badge variant="outline">可查看</Badge>
-                  ) : (
-                    <Badge variant="outline">无产物</Badge>
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {periods.map((p) => {
+        const meta = shiftMeta(p);
+        const { Icon, chip } = shiftVisual(meta.kind);
+        const { openable, text, variant } = periodStatus(p);
+        const windowText = meta.window || p.window;
+
+        return (
+          <div
+            key={p.period_key}
+            role={openable ? 'button' : undefined}
+            tabIndex={openable ? 0 : undefined}
+            onClick={openable ? () => onOpen(p) : undefined}
+            onKeyDown={openable ? (e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(p); }
+            } : undefined}
+            className={cn(
+              'group rounded-xl border border-border bg-card p-4 transition-all',
+              openable ? 'cursor-pointer hover:border-primary/40 hover:shadow-md' : 'opacity-60',
+            )}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', chip)}>
+                  <Icon className="size-4" />
+                </span>
+                <span className="truncate text-sm font-medium">{meta.label || '期次'}</span>
+              </div>
+              <Badge variant={variant}>{text}</Badge>
+            </div>
+
+            <p className="mt-3 text-lg font-semibold tabular-nums">{meta.day || '—'}</p>
+            <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
+              {windowText || '—'}
+            </p>
+
+            <div className="mt-3 flex items-end justify-between gap-2">
+              <div className="flex items-baseline gap-1">
+                <span className="text-2xl font-semibold tabular-nums">{p.total_count}</span>
+                <span className="text-xs text-muted-foreground">条</span>
+              </div>
+              {openable && (
+                <span className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground transition-colors group-hover:text-primary">
+                  查看明细 <ChevronRight className="size-3.5" />
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
+}
+
+/** 加载骨架：顶卡 + 期次卡，替代整页转圈。 */
+function PageSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+        <div className="flex items-center gap-2">
+          <span className="size-8 animate-pulse rounded-lg bg-muted" />
+          <span className="h-5 w-48 animate-pulse rounded bg-muted" />
+        </div>
+        <div className="mt-4 h-3 w-56 animate-pulse rounded bg-muted" />
+        <div className="mt-3 h-9 w-24 animate-pulse rounded bg-muted" />
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center gap-2">
+              <span className="size-8 animate-pulse rounded-lg bg-muted" />
+              <span className="h-4 w-12 animate-pulse rounded bg-muted" />
+            </div>
+            <div className="mt-3 h-6 w-28 animate-pulse rounded bg-muted" />
+            <div className="mt-1 h-3 w-40 animate-pulse rounded bg-muted" />
+            <div className="mt-3 h-7 w-20 animate-pulse rounded bg-muted" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** `过程有无违规` 列：无 → 绿；缺xx / 超时 → 警告色；空值（发生时间未知）不着色。 */
+function violationTone(_column: string, value: string): string | undefined {
+  if (!value) return undefined;
+  if (value === '无') return 'bg-success/15 text-success';
+  if (value.includes('缺') || value.includes('超时')) return 'bg-warning/15 text-warning';
+  return undefined;
 }
 
 /**
@@ -264,6 +317,14 @@ function IncidentBoard({ period, onClose }: { period: IncidentPeriod; onClose: (
     { label: period.period_label || period.period_key },
   ];
 
+  // 一期通常只有一张明细表（sheet 名带 ISO 周号，如 `48周`），改成更贴切的「事件明细」；
+  // 若真有多张明细则保留原始名，避免出现多个同名胶囊。
+  const detailCount = data?.sheets.filter((s) => s.name !== '事件汇总').length ?? 0;
+  const sheetLabel = (name: string) => {
+    if (name === '事件汇总') return '事件汇总';
+    return detailCount > 1 ? name : '事件明细';
+  };
+
   return (
     <FullScreenOverlay>
       <BoardHeader
@@ -311,6 +372,7 @@ function IncidentBoard({ period, onClose }: { period: IncidentPeriod; onClose: (
               url={incidentPeriodSheetUrl(period.period_key, active)}
               name={active}
               adaptive
+              cellClass={violationTone}
               headerLeft={(
                 <div role="group" aria-label="切换工作表" className="flex flex-wrap items-center gap-1">
                   {data.sheets.map((s) => (
@@ -326,7 +388,7 @@ function IncidentBoard({ period, onClose }: { period: IncidentPeriod; onClose: (
                           : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground',
                       )}
                     >
-                      {s.name}
+                      {sheetLabel(s.name)}
                       <span className="tabular-nums opacity-70">{s.rows}</span>
                     </button>
                   ))}
@@ -386,16 +448,14 @@ export default function IncidentStatsPage() {
       <div className="space-y-4">
         {error && <p className="text-sm text-destructive">{error}</p>}
         {loading && !periods.length ? (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 className="size-6 animate-spin text-muted-foreground" />
-          </div>
+          <PageSkeleton />
         ) : (
           <>
             <IncidentHero period={latest} onOpen={setOpenPeriod} />
             {periods.length > 1 && (
               <div className="space-y-2">
                 <p className="px-1 text-xs font-medium text-muted-foreground">近期期次</p>
-                <PeriodRows periods={periods} onOpen={setOpenPeriod} />
+                <PeriodCards periods={periods} onOpen={setOpenPeriod} />
               </div>
             )}
           </>

@@ -96,6 +96,12 @@ _LABEL_PREFIX = re.compile(
 # 上限收紧：像「张坤王泽涵朱涵涛」这种粘连体超过 4 字直接判非法 → 交给模型兜底，不再当假姓名。
 _NAME_PLAIN = re.compile(r'^[\u4e00-\u9fa5]{2,4}$')
 _NAME_ETHNIC = re.compile(r'^[\u4e00-\u9fa5]{2,6}·[\u4e00-\u9fa5]{2,6}$')
+# 机构/部门词不是人名（惠州实测「相关负责人：运维部：」把「运维部」当成了负责人）：
+# 值按 `：` 切开后，`运维部` 恰好 3 个汉字、命中 `_NAME_PLAIN`，被误收为姓名。
+# 判据：≥3 字且以强机构后缀收尾 → 整段按部门剔除；同段里的真名（如「运维部：张三」）
+# 照常保留。「科」刻意排除——「李科」「张科」是常见真实姓名，与「运维科」这类部门无法
+# 靠字形可靠区分，宁可不判，避免误杀真实姓名。
+_ORG_SUFFIX = re.compile(r'(?:部|处|室|组|班|队|站|库|厂|所|办|中心|公司|园区|集团)$')
 _DIGIT_PUNCT = re.compile(r'[\d\-—+_.]+')
 
 _DT_CN = re.compile(
@@ -266,6 +272,8 @@ def contact_names(value: str) -> list[str]:
     name = _LABEL_PREFIX.sub('', part.strip())
     name = _DIGIT_PUNCT.sub('', name).strip()
     if not name:
+      continue
+    if len(name) >= 3 and _ORG_SUFFIX.search(name):
       continue
     if (_NAME_PLAIN.match(name) or _NAME_ETHNIC.match(name)) and name not in names:
       names.append(name)

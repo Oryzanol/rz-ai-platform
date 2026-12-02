@@ -1068,6 +1068,84 @@ async def _aggregate_companies(user_id: str | None, post_one) -> dict:
   return {'records': records, 'total': total, 'companies': len(companies)}
 
 
+async def _query_company_headcount(user_id: str | None = None) -> dict:
+  """按公司统计在编人数：公司列表 → 逐公司部门列表 → 逐部门读人员总数 → 按公司汇总。
+
+  把「全国各公司人数」的扇出**下沉到服务端**：Agent 一次调用即拿到每公司人数 + 全国合计，
+  不再「逐公司 query_dept_list → 逐部门 query_user_list 相加」——那会把一轮对话变成几十次
+  工具调用，很容易撞 `AGENT_TOOL_FREQ_HARD` 被中止整轮（用户实测现象）。
+
+  **串行**（pen 同接口同时只允许 1 个在途，同 `_aggregate_companies`，禁止并发）；
+  单公司/单部门失败 fail-soft：该公司记 `error`/`dept_failed` 但继续算其余，不中断整轮。
+  每个部门只取 `page_size=1`（`pageCount`）——只需要信封里的 `count`（总人数），不拉明细。
+
+  返回
+    {records: [{company_id, company_name, garden_name, dept_count, headcount, ...}],
+     total: 全国合计, companies: 公司数}
+  """
+  companies = await _list_pen_companies(user_id)
+  if not companies:
+    raise MgmtError('未取到可见的公司列表，无法统计各公司人数')
+  records: list[dict] = []
+  total = 0
+  for comp in companies:
+    company_id = str(comp.get('companyId') or '')
+    rec = {
+      'company_id': company_id,
+      'company_name': comp.get('companyName') or '',
+      'garden_name': comp.get('gardenName') or '',
+      'dept_count': 0,
+      'headcount': 0,
+    }
+    if not company_id:
+      rec['error'] = '公司 id 缺失'
+      records.append(rec)
+      continue
+    try:
+      depts = await call('mgmt.query_dept_list', {'company_id': company_id},
+                         on_behalf_of=user_id)
+    except Exception as e:
+      rec['error'] = f'取部门列表失败：{e}'
+      records.append(rec)
+      continue
+    dept_ids: list[str] = []
+    seen: set[str] = set()
+    for dept in (depts if isinstance(depts, list) else []):
+      if not isinstance(dept, dict):
+        continue
+      did = str(dept.get('deptId') or '')
+      if did and did not in seen:
+        seen.add(did)
+        dept_ids.append(did)
+    rec['dept_count'] = len(dept_ids)
+    count = 0
+    failed = 0
+    for did in dept_ids:
+      try:
+        page = await call(
+          'mgmt.query_user_list', {'dept_id': did, 'page_size': 1},
+          on_behalf_of=user_id,
+        )
+        n = page.get('count') if isinstance(page, dict) else None
+        if n is None:
+          # 接口没回 count 时按本页条数兜底（不可靠，但不让整公司失败）
+          n = len(page.get('users') or []) if isinstance(page, dict) else 0
+        count += int(n)
+      except Exception:
+        failed += 1
+    rec['headcount'] = count
+    if failed:
+      rec['dept_failed'] = failed
+    total += count
+    records.append(rec)
+    logger.info(
+      'mgmt 人数统计 公司=%s(%s) 部门=%d 人数=%d%s',
+      rec['company_name'] or company_id, company_id, rec['dept_count'], count,
+      f' 失败部门={failed}' if failed else '',
+    )
+  return {'records': records, 'total': total, 'companies': len(companies)}
+
+
 async def _internal_company_id(user_id: str | None, company_kingdee: str) -> str:
   """pen kingdeeCompanyId → mgmt 内部 companyId（`query_dept_list` 的 companyId 认内部格式）。
 
@@ -1507,6 +1585,18 @@ async def call(
   if capability_id == 'mgmt.query_drill_plans':
     logger.info('mgmt.call id=%s params=%s', capability_id, params)
     return await _query_drill_plans(params, on_behalf_of)
+  if capability_id == 'mgmt.query_company_headcount':
+    logger.info('mgmt.call id=%s params=%s', capability_id, params)
+    # 人数变化慢，复用 24h 静态缓存（同公司/部门列表），避免每次查都串行打上百次接口
+    scope = on_behalf_of or 'service'
+    cache_key = http.ref_cache_key(capability_id, scope, params)
+    cached = http.cache_get_json(cache_key)
+    if cached is not None:
+      logger.info('mgmt.call 命中缓存 id=%s', capability_id)
+      return cached
+    data = await _query_company_headcount(on_behalf_of)
+    http.cache_set_json(cache_key, data, settings.MGMT_REF_CACHE_TTL)
+    return data
 
   spec = ENDPOINTS.get(capability_id)
   if spec is None:

@@ -122,17 +122,20 @@ function PreviewImage({ url, title }: { url: string; title: string }) {
  *  `adaptive`：宽表模式（事件统计表）——按非空内容自适应列宽、长文本多行不截断。
  *  `imageColumns`：按列名声明图片列，单元格渲染缩略图而不是 URL 文本（默认空，行为不变）。
  *  `cellTones`：列名 → 值 → className，命中的单元格渲染成彩色胶囊（默认空）。
+ *  `cellClass`：列名 → (值) => className，返回非空即渲染成彩色胶囊；用于值不固定的列
+ *  （如「过程有无违规」）。优先级高于 `cellTones`（默认不传，行为不变）。
  *  `rowAccent`：按隐藏行键给整行加左侧色条（默认空，行为不变）。
  *  `emptyText`：数据为 0 行时的空状态文案（默认「暂无数据」）。
  *  `headerLeft`：头部左侧自定义内容（如看板的工作表切换胶囊），提供时替代默认的 `name` 标题。
  *  `timeout`：拉取超时毫秒（默认不传 → 沿用 client 默认值，行为不变）。 */
 export function RecordsTable(
   {
-    url, name, adaptive = false, imageColumns = [], cellTones, rowAccent, emptyText, headerLeft,
-    timeout, loadingText,
+    url, name, adaptive = false, imageColumns = [], cellTones, cellClass, rowAccent, emptyText,
+    headerLeft, timeout, loadingText,
   }: {
     url: string; name: string; adaptive?: boolean; imageColumns?: string[];
     cellTones?: Record<string, Record<string, string>>;
+    cellClass?: (column: string, value: string) => string | undefined;
     rowAccent?: { key: string; tones: Record<string, string> };
     emptyText?: string;
     headerLeft?: ReactNode;
@@ -361,7 +364,7 @@ export function RecordsTable(
                           </td>
                         );
                       }
-                      const tone = cellTones?.[c]?.[text];
+                      const tone = cellClass?.(c, text) ?? cellTones?.[c]?.[text];
                       if (tone) {
                         return (
                           <td key={c} style={{ width: widthOf(c) }} className={tdClass}>
