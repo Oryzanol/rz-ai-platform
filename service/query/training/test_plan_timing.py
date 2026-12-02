@@ -1,0 +1,95 @@
+import unittest
+
+from .plan_timing import audit, fetch_plans, conclusion
+
+
+def training(aid, name, date='2026-11-23 10:00:00'):
+    return {'activity': {'id': aid, 'name': name, 'createdAt': date, 'endTime': '2026-12-06 00:00:00'}}
+
+
+def snapshot(rows, outside=None):
+    return {'start': '2026-11-23T00:00:00+08:00', 'end_exclusive': '2026-11-30T00:00:00+08:00',
+            'activities': rows, 'out_of_period_activities': outside or []}
+
+
+def plan(name='供应商管理流程', date='2026-11-23 00:00:00'):
+    return {'id': name, 'projectName': name, 'yearPlanTableTimeVos': [{'startTime': date, 'isLink': False}]}
+
+
+class PlanTimingTests(unittest.IsolatedAsyncioTestCase):
+    def test_matching_week_ignores_end_dates_and_link_flag(self):
+        s = snapshot([], [training('1', 'LFA8-供应商管理流程（2026年48周）'),
+                          training('2', 'LFA8-供应商管理流程（重考1）')])
+        r = audit(s, {'items': [plan()]})
+        self.assertEqual((r['total'], r['matched'], r['mismatched']), (1, 1, 0))
+        self.assertEqual(r['details'][0]['published_week'], '2026-W48')
+
+    def test_non_plan_week_is_not_compliant(self):
+        r = audit(snapshot([training('1', '供应商管理流程')]), {'items': [plan(date='2026-11-16 00:00:00')]})
+        self.assertEqual(r['mismatched'], 1)
+        self.assertEqual(r['details'][0]['planned_weeks'], ['2026-W47'])
+
+    def test_unmatched_ambiguous_or_unavailable_stay_unconfirmed(self):
+        for annual in ({'items': []}, {'items': [plan('另一培训')]},
+                       {'items': [plan('供应商管理流程'), plan('配置管理流程')]}):
+            r = audit(snapshot([training('1', '供应商管理流程与配置管理流程')]), annual)
+            self.assertEqual(r['unconfirmed'], 1)
+            self.assertEqual(r['mismatched'], 0)
+
+    def test_publication_week_not_name_week_and_no_missing_plan_check(self):
+        r = audit(snapshot([training('1', '供应商管理流程（2026年47周）')]),
+                  {'items': [plan(), plan('尚未发布的其他主题')]})
+        self.assertEqual(r['matched'], 1)
+        self.assertEqual(len(r['details']), 1)
+
+    def test_multiple_scheduled_weeks_and_first_second_boundary(self):
+        p = plan(date='2026-11-16 00:00:01')
+        p['yearPlanTableTimeVos'].append({'startTime': '2026-11-23 00:00:01'})
+        r = audit(snapshot([training('1', '供应商管理流程', '2026-11-23 00:00:00'),
+                            training('2', '供应商管理流程', '2026-11-30 00:00:00')]), {'items': [p]})
+        self.assertEqual((r['total'], r['matched']), (1, 1))
+
+    def test_conclusion_explicitly_compares_previous_week(self):
+        timing = audit(snapshot([training('1', '供应商管理流程')]), {'items': [plan()]})
+        self.assertIn('发布周符合上周的培训计划', conclusion(timing))
+        for result in (dict(total=0, matched=0, mismatched=0, unconfirmed=0),
+                       dict(total=1, matched=0, mismatched=0, unconfirmed=1),
+                       dict(total=2, matched=1, mismatched=1, unconfirmed=0)):
+            self.assertNotIn('均安排', conclusion(result))
+
+    def test_optional_maintenance_qualifiers_and_retake_exclusion(self):
+        for suffix in ('（预防）', '（预测）', '（预防+预测）'):
+            result = audit(snapshot([training('1', 'A1供应商管理流程')]), {'items': [plan('供应商管理流程'+suffix)]})
+            self.assertEqual(result['matched'], 1)
+        result = audit(snapshot([training('1', '供应商管理流程（补考）')]), {'items': [plan()]})
+        self.assertEqual(result['total'], 0)
+        result = audit(snapshot([training('1', '供应商管理流程')]), {'items': [plan('供应商管理流程（预测）'), plan('供应商管理流程（预防）')]})
+        self.assertEqual(result['matched'], 1)
+
+    def test_six_confirmed_topic_variants(self):
+        pairs = [('冷却塔操作（SOP）', '冷却塔操作培训'),
+                 ('制冷单元操作（SOP）', '制冷单元操作培训'),
+                 ('A3冷冻、冷却、生活补水系统操作培训操作', '冷冻、冷却、恒湿、生活补水系统操作培训'),
+                 ('佛山A1数据中心-制冷单元操作（49周）', '制冷单元操作培训'),
+                 ('润惠科技数据中心-A1-精密空调维护培训（49周）', '精密空调维护操作培训（预防）'),
+                 ('A2-水冷精密空调维护培训（预防）（48周）', '精密空调维护操作培训（预防）')]
+        for actual, planned in pairs:
+            r = audit(snapshot([training('1', actual)]), {'items': [plan(planned)]})
+            self.assertEqual(r['matched'], 1, actual)
+        r = audit(snapshot([training('1', pairs[2][0])]), {'items': [plan(pairs[2][1], '2026-11-30 00:00:00')]})
+        self.assertEqual(r['mismatched'], 1)
+        self.assertEqual(audit(snapshot([training('1', '精密空调维护培训')]), {'items': [plan('精密空调操作培训')]})['unconfirmed'], 1)
+
+    async def test_complete_annual_plan_pagination(self):
+        calls = []
+        async def request(path, params):
+            calls.append(params['page'])
+            return {'total': 2, 'size': 1, 'page': params['page'], 'yearPlanTableVos': [
+                {'id': str(params['page']), 'year': 2026, 'categoryId': 'cat'}]}
+        result = await fetch_plans('cat', [2026], request=request)
+        self.assertEqual(calls, [1, 2])
+        self.assertEqual(len(result['items']), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -78,6 +78,8 @@ TICKETS: tuple[dict, ...] = (
    'periods': ()},
 )
 _TICKET_BY_ID = {t['id']: t for t in TICKETS}
+# Separate deterministic family; it must not create nationwide/other-park presets.
+_TICKET_BY_ID['training'] = {'name': '培训统计', 'capability': ''}
 
 # 报告「类型」：把变更工单(change)与合并版变更报告(changenotice)合并为「变更统计」。
 # 组键沿用 'change'（前端筛选值）；_TYPE_LABEL_OF 只覆盖列表行标签，不动任务名/PDF。
@@ -129,6 +131,10 @@ def preset_key(ticket_id: str, park: str, period: str) -> str:
 def parse_key(key: str) -> tuple[str, str, str] | None:
   """key → (ticket_id, park, period)；格式不符返回 None。"""
   parts = (key or '').split('__')
+  if parts[0] == 'training':
+    from service.scheduled_task.training_report import KEY
+    from config.settings import settings
+    return ('training', _NATIONWIDE if settings.TRAINING_SCOPE_ID == 'nationwide' else '廊坊', 'weekly') if key == KEY else None
   if len(parts) != 3 or parts[0] not in _TICKET_BY_ID or parts[2] not in PERIODS:
     return None
   return parts[0], parts[1], parts[2]
@@ -149,6 +155,9 @@ def preset_cron(key: str) -> str:
   if not parsed:
     return '0 3 * * 1'
   ticket_id, park, period = parsed
+  if ticket_id == 'training':
+    from service.scheduled_task.training_report import CRON
+    return CRON
   t_idx = [t['id'] for t in TICKETS].index(ticket_id)
   if park == _NATIONWIDE:
     minute, hour = t_idx * _STEP_MIN, _NATIONWIDE_HOUR
@@ -163,6 +172,9 @@ def preset_cron(key: str) -> str:
 
 
 def preset_name(ticket_id: str, park: str, period: str, park_name: str = '') -> str:
+  if ticket_id == 'training':
+    from service.scheduled_task.training_report import NAME
+    return NAME
   space = '全国' if park == _NATIONWIDE else (park_name or f'{park}园区')
   base = _TICKET_BY_ID[ticket_id]['name']
   # 名称已含「分析」时只补「报告」（变更分析 → 变更分析报告），避免「变更分析分析报告」
@@ -328,6 +340,9 @@ def preset_meta(key: str, name: str = '') -> dict | None:
     return None
   ticket_id, park, period = parsed
   space_label = '全国' if park == _NATIONWIDE else f'{park}园区'
+  if ticket_id == 'training':
+    from config.settings import settings
+    space_label = '全国各园区' if settings.TRAINING_SCOPE_ID == 'nationwide' else ('廊坊润泽园区' if settings.TRAINING_DEPARTMENTS_FILE else '廊坊园区 / 运维部')
   return {
     'key': key,
     'name': name or preset_name(ticket_id, park, period),
@@ -337,7 +352,7 @@ def preset_meta(key: str, name: str = '') -> dict | None:
     'space': 'nationwide' if park == _NATIONWIDE else 'by_park',
     'space_label': space_label,
     'park': park,               # 'nationwide' 或园区短名
-    'park_label': space_label,
+    'park_label': ('全国各园区' if park == _NATIONWIDE else f'{park}园区') if ticket_id == 'training' else space_label,
     'period': period,
     'period_label': PERIODS[period]['label'],
     'capability_id': _TICKET_BY_ID[ticket_id]['capability'],
@@ -434,12 +449,12 @@ async def _ensure_preset_tasks_inner() -> list[str]:
   # 已下线预设（key 不在本次集合里）→ 停用，否则会继续按旧模板跑出重复报告。
   # 事件统计表预设是另一族（`incident__`），由它自己的 ensure 维护；开关打开时排除，
   # 打开期间不能被这边当「旧预设」停掉（开关关闭时不排除 → 正好被统一停用）。
-  exclude: tuple[str, ...] = ()
+  exclude: tuple[str, ...] = ('training__',)  # maintained by the training family itself
   try:
     from service.scheduled_task.incident_stats import presets as incident_presets
 
     if incident_presets.enabled():
-      exclude = (incident_presets.PREFIX,)
+      exclude += (incident_presets.PREFIX,)
   except Exception:
     pass
   # 告警不合规检查预设（`compliance__`）同理：它自己的 ensure 维护，开关打开时排除。

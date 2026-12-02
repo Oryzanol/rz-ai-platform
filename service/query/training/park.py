@@ -1,0 +1,81 @@
+"""Collect a declared park scope, preserving per-department plan evidence."""
+import asyncio
+import json
+import os
+from pathlib import Path
+from datetime import datetime
+from urllib.parse import urlsplit, parse_qsl
+from collections import Counter
+from .client import get, TrainingError
+from .summary import TZ, list_plans, collect, reporting_week
+from .plan_timing import fetch_plans, audit
+from .retake_history import collect_history
+
+
+async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-collection', scope_id='langfang_park'):
+    scopes = json.loads(Path(filename).read_text())
+    gate = asyncio.Semaphore(3)
+    async def department(scope):
+        async with gate:
+            cache = Path(checkpoint_dir) / f"{start.date()}-{scope['category_id']}.json"
+            if os.environ.get('TRAINING_PARK_RESUME') == '1' and cache.exists():
+                cached = json.loads(cache.read_text())
+                cached['scope'] = scope
+                cached['timing'] = audit(cached['snapshot'], cached['annual'])
+                return cached
+            checks = {}
+            for kind, key in [('annual', 'annual_url'), ('activities', 'activities_url')]:
+                u = urlsplit(scope[key])
+                if u.scheme != 'https' or u.netloc != 'api.ddbes.com':
+                    raise TrainingError('园区接口地址不符')
+                d = await get(u.path, dict(parse_qsl(u.query, keep_blank_values=True)))
+                if not isinstance(d, dict) or not isinstance(d.get('total'), int):
+                    raise TrainingError('部门接口核对失败')
+                checks[kind] = d['total']
+            plans = await list_plans(scope['category_id'])
+            snapshot = await collect(scope['category_id'], start, end, plans=plans)
+            annual = await fetch_plans(scope['category_id'], {start.year, (end.date()).year})
+            result = dict(scope=scope, checks=checks, plans=plans, snapshot=snapshot, annual=annual,
+                          timing=audit(snapshot, annual))
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(result,ensure_ascii=False));cache.chmod(0o600)
+            print(f"Verified {scope['name']}: annual={len(annual['items'])}, weekly={len(snapshot['activities'])}",flush=True)
+            return result
+    departments = await asyncio.gather(*(department(s) for s in scopes))
+    plans, rows, excluded, timing = {}, {}, {}, {}
+    for d in departments:
+        name=d['scope']['name']
+        for p in d['plans']: plans[p['id']]=p
+        for key in ('activities','out_of_period_activities'):
+            for row in d['snapshot'].get(key,[]):
+                aid=row['activity']['id']
+                if aid not in rows: rows[aid]=row
+                if d['scope'].get('park'):
+                    rows[aid]['activity']['report_park'] = d['scope']['park']
+                rows[aid].setdefault('source_departments',[])
+                if name not in rows[aid]['source_departments']:rows[aid]['source_departments'].append(name)
+        for row in d['snapshot'].get('excluded_activities',[]):excluded[row['activity']['id']]=row
+        for item in d['timing']['details']:
+            item = {**item, 'department': name}
+            aid=item['activity_id']
+            if aid in timing and timing[aid]['status'] != item['status']:
+                timing[aid]={**item,'status':'待确认','reason':'跨部门计划核对结果不一致'}
+            else:timing.setdefault(aid,item)
+    snapshot = reporting_week(dict(category_id=scope_id,start=start.isoformat(),end_exclusive=end.isoformat(),
+            snapshot_at=datetime.now(TZ).isoformat(),activities=list(rows.values()),excluded_activities=list(excluded.values())))
+    snapshot['park_overview'] = []
+    from .summary import facts
+    for park_name in sorted({d['scope'].get('park', '廊坊') for d in departments}):
+        subset = {**snapshot, 'activities': [r for r in snapshot['activities'] if r['activity'].get('report_park', '廊坊') == park_name]}
+        snapshot['park_overview'].append(dict(park=park_name, **facts(subset)))
+    snapshot['department_checks']=[dict(name=d['scope']['name'], category_id=d['scope']['category_id'],
+        supplied_url_totals=d['checks'],annual_count=len(d['annual']['items']),weekly_count=len(d['snapshot']['activities'])) for d in departments]
+    snapshot['no_plan_departments']=[d['scope']['name'] for d in departments if not d['annual']['items']]
+    snapshot['annual_plan']={'departments':[dict(name=d['scope']['name'],**d['annual']) for d in departments]}
+    counts=Counter(i['status'] for i in timing.values());groups={}
+    for i in timing.values():
+        key=(i['project'] or '培训类待确认',i['published_week'],tuple(i['planned_weeks']),i['status'])
+        g=groups.setdefault(key,dict(project=key[0],published_week=key[1],planned_weeks=list(key[2]),status=key[3],count=0));g['count']+=1
+    snapshot['publication_timing']=dict(total=len(timing),matched=counts['符合'],mismatched=counts['不符合'],unconfirmed=counts['待确认'],details=list(timing.values()),groups=list(groups.values()))
+    snapshot['retake_history']=await collect_history(snapshot,list(plans.values()))
+    return snapshot

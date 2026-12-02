@@ -437,6 +437,7 @@ async def finish_run(
   duration_ms: int = 0,
   thread_id: str | None = None,
   check_counts: dict[str, int] | None = None,
+  report_navigation: list[dict] | None = None,
 ) -> None:
   updates: dict = {
     'status': status,
@@ -448,6 +449,8 @@ async def finish_run(
   if check_counts is not None:
     # 只有产生命中数的流水线（不合规检查）才写，其他任务不凭空多一个空字段
     updates['check_counts'] = check_counts
+  if report_navigation is not None:
+    updates['report_navigation'] = report_navigation
   if thread_id:
     # 重试场景：把**成功那次**的 thread 落库（create_run 写的是第一次的），供「查看对话」
     updates['thread_id'] = thread_id

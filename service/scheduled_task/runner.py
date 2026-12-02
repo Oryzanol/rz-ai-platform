@@ -53,6 +53,11 @@ async def run_task(task) -> None:
   预设报告会按 `SCHEDULED_TASK_REPORT_RETRY` 对**可重试错误**自动重试：每次换新 thread
   （卡死的会话留了半截状态），最终把成功那次的 thread 写进运行记录，供「查看对话」。
   """
+  if (getattr(task, 'template_id', '') or '').startswith('training__'):
+    from service.scheduled_task.training_report import run_training_task
+    await run_training_task(task)
+    return
+
   # 事件统计表预设（`incident__…`）：纯确定性流水线，不建 agent、不调 LLM
   if (getattr(task, 'template_id', '') or '').startswith('incident__'):
     from service.scheduled_task.incident_stats.workflow import run_incident_task

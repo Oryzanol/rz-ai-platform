@@ -166,6 +166,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
       logger.warning('定时任务调度器启动失败: %s', e)
 
+  # Training is independently enabled, without activating all external-platform report presets.
+  try:
+    from service.scheduled_task.training_report import ensure_task as ensure_training_task
+    await ensure_training_task()
+    if settings.TRAINING_REPORT_ENABLED and not settings.SCHEDULED_TASKS_ENABLED:
+      from service.scheduled_task.scheduler import start as scheduled_start
+      await scheduled_start()
+  except Exception as e:
+    logger.warning('培训统计预设初始化失败: %s', e)
+
   # 文档更新检查：只有显式开启 DOC_UPDATE_AUTO_BASELINE 且从没有过部门口径快照时才跑一次首期基线。
   # 默认不跑（否则每次 reload / 新月份都静默跑一遍全量，页面一直显示「检查中」）。
   if settings.DOC_UPDATE_CHECK_ENABLED and settings.DOC_UPDATE_AUTO_BASELINE:
@@ -266,7 +276,7 @@ async def lifespan(app: FastAPI):
       await wechat_shutdown()
     except Exception:
       pass
-  if settings.SCHEDULED_TASKS_ENABLED:
+  if settings.SCHEDULED_TASKS_ENABLED or settings.TRAINING_REPORT_ENABLED:
     try:
       from service.scheduled_task.scheduler import shutdown as scheduled_shutdown
       await scheduled_shutdown()

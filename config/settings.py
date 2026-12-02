@@ -720,6 +720,28 @@ class Settings(BaseSettings):
   # 批量写 TDengine 无需单独配置：每轮从 Kafka 拉 KAFKA_BATCH_SIZE 条报文，
   # 每条报文展开成 N 个点值，一轮 flush 一次 —— 批量大小天然由它决定。
 
+  # ==================== 培训系统取数认证 ====================
+  TRAINING_BASE_URL: str = 'https://api.ddbes.com'
+  TRAINING_API_TOKEN: str = ''  # 可选初始令牌；失效后使用下方账号重新登录
+  TRAINING_USERNAME: str = ''
+  TRAINING_PASSWORD: str = ''
+  TRAINING_TIMEOUT: int = 30
+  TRAINING_REPORT_ENABLED: bool = False
+  TRAINING_SCOPE_ID: str = 'langfang_park'
+  TRAINING_DEPARTMENTS_FILE: str = ''
+  TRAINING_CATEGORY_ID: str = '2598589222428345341'
+  TRAINING_SCOPE_LABEL: str = '廊坊润泽科技 / 运维部（含子分类）'
+  TRAINING_AUTH_ERROR_CODES: str = '401,-3'  # 培训接口实测 -3=认证失败，请重新登录
+  TRAINING_AUTH_MODE: str = 'direct'  # direct / mgmt_person（管理登录后按本人换发培训令牌）
+  TRAINING_ALLOW_PRIVATE_HTTP_LOGIN: bool = False  # 仅显式配置的私网 IP 登录服务
+  TRAINING_LOGIN_URL: str = ''
+  TRAINING_LOGIN_USER_FIELD: str = ''
+  TRAINING_LOGIN_PASSWORD_FIELD: str = ''
+  TRAINING_LOGIN_TOKEN_PATH: str = ''  # 例 data.token，以真实登录响应为准
+  TRAINING_LOGIN_SUCCESS_CODE: int | None = None
+  TRAINING_LOGIN_ENCODING: str = 'json'  # json / form，当前支持 POST 登录
+  TRAINING_LOGIN_EXTRA_JSON: str = '{}'
+
   # ==================== 综合管理平台集成 ====================
   MGMT_ENABLED: bool = False           # 综合管理平台开关，默认关闭
   MGMT_BASE_URL: str = ''              # 综合管理平台 API 基地址

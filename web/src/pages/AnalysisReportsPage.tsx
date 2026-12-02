@@ -21,6 +21,7 @@ const TICKET_OPTS: Opt[] = [
   { value: '', label: '全部类型' }, { value: 'change', label: '变更统计' },
   { value: 'breakdown', label: '故障工单' }, { value: 'question', label: '问题工单' },
   { value: 'event', label: '事件工单' }, { value: 'threshold', label: '阈值工单' },
+  { value: 'training', label: '培训统计' },
 ];
 // 空间与园区合并成一个下拉（两者本是同一维度的两级，后端也是两个参数各自过滤）。
 // 值的编码：'' 全部空间 | 'nationwide' 全国 | 'by_park' 各园区（聚合） | 'park:<slug>' 具体园区
@@ -97,6 +98,7 @@ export default function AnalysisReportsPage() {
     run: PresetRun; blobUrl: string; loading: boolean; error: string;
   } | null>(null);
   const blobRef = useRef<string>('');
+  const [pdfPage, setPdfPage] = useState(1);
   // 翻页后把列表滚回顶部（列表卡是内部滚动区，页脚固定不动）
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -151,6 +153,7 @@ export default function AnalysisReportsPage() {
   /** 打开某一期：拉产物 Blob → 内嵌预览（iframe 带不了 Bearer 头，必须先在 JS 里取）。 */
   const openRun = async (r: PresetRun) => {
     releaseBlob();
+    setPdfPage(1);
     const first = r.artifact_urls?.[0];
     setDetail({
       run: r, blobUrl: '', loading: !!first,
@@ -173,6 +176,22 @@ export default function AnalysisReportsPage() {
     setDetail(null);
   };
 
+  const downloadSource = async (r: PresetRun) => {
+    const url = r.artifact_urls?.find((u) => u.endsWith('/training-source.json'));
+    if (!url) return;
+    try {
+      const blob = await fetchPresetArtifactBlob(r.run_id, url.split('/').pop()!);
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = `培训统计_${r.period_key}_原始数据.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch {
+      setDetail((cur) => cur ? { ...cur, error: '原始数据下载失败，请返回目录后重试' } : cur);
+    }
+  };
+
   // ---------------- 详情：内嵌 PDF（无对话/提示词/工具过程） ----------------
   if (detail) {
     return (
@@ -184,6 +203,11 @@ export default function AnalysisReportsPage() {
           <Button size="sm" variant="ghost" onClick={closeRun}>
             <ArrowLeft className="size-4" /> 返回目录
           </Button>
+          {detail.run.artifact_urls?.some((u) => u.endsWith('/training-source.json')) && (
+            <Button size="sm" variant="outline" onClick={() => void downloadSource(detail.run)}>
+              下载原始数据
+            </Button>
+          )}
         </div>
         {/* 不再套圆角卡片：预览本身就是整屏内容，加边框+圆角反而显得"框在中间" */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card">
@@ -197,8 +221,25 @@ export default function AnalysisReportsPage() {
               <p className="text-sm text-destructive">{detail.error}</p>
             </div>
           ) : detail.blobUrl ? (
-            <iframe title="报告预览" src={detail.blobUrl}
-              className="h-full w-full flex-1 border-0 bg-white" />
+            <div className="flex min-h-0 flex-1">
+              {!!detail.run.report_navigation?.length && (
+                <aside className="w-44 shrink-0 overflow-y-auto border-r border-border bg-background p-3 sm:w-56">
+                  <p className="mb-3 px-2 text-sm font-semibold">报告目录</p>
+                  <nav aria-label="报告章节目录" className="space-y-1">
+                    {detail.run.report_navigation.map((item) => (
+                      <button key={item.anchor} type="button"
+                        onClick={() => setPdfPage(item.page)}
+                        className={cn('w-full rounded-md px-2 py-2 text-left text-sm leading-relaxed transition-colors hover:bg-secondary',
+                          item.level > 0 && 'pl-5 text-xs', pdfPage === item.page && 'bg-secondary text-primary')}>
+                        {item.title}
+                      </button>
+                    ))}
+                  </nav>
+                </aside>
+              )}
+              <iframe key={pdfPage} title="报告预览" src={`${detail.blobUrl}#page=${pdfPage}`}
+                className="h-full min-w-0 flex-1 border-0 bg-white" />
+            </div>
           ) : (
             <p className="p-6 text-sm text-muted-foreground">这一期没有可预览的产物</p>
           )}
@@ -292,7 +333,7 @@ export default function AnalysisReportsPage() {
 
         {/* 筛选：只放筛选器；产出统计挪到列表页脚与翻页同一行（对齐「用户管理」） */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2 shadow-sm">
-          <FilterSelect icon={FileText} ariaLabel="按工单类型筛选" value={filter.ticket_type}
+          <FilterSelect icon={FileText} ariaLabel="按报告类别筛选" value={filter.ticket_type}
             options={TICKET_OPTS} onChange={(v) => setFilter({ ...filter, ticket_type: String(v) })} />
           <FilterSelect icon={Layers} ariaLabel="按空间筛选" value={spaceValue}
             options={spaceOptions} onChange={onSpaceChange} />
