@@ -110,13 +110,22 @@ def from_settings(settings, *, transport: httpx.AsyncBaseTransport | None = None
     if mode not in ('direct', 'mgmt_person'):
         raise TrainingError('培训认证模式仅支持 direct 或 mgmt_person')
 
+    username, password = settings.TRAINING_USERNAME, settings.TRAINING_PASSWORD
+    if mode == 'mgmt_person' and not username and not password:
+        username = getattr(settings, 'MGMT_USERNAME', '')
+        password = getattr(settings, 'MGMT_PASSWORD', '')
+    endpoint = settings.TRAINING_LOGIN_URL
+    if mode == 'mgmt_person' and not endpoint:
+        base = getattr(settings, 'MGMT_BASE_URL', '') or 'http://192.168.88.18/center'
+        endpoint = base.rstrip('/') + '/user/login/v1'
+
     async def login() -> str:
-        fields = (settings.TRAINING_LOGIN_URL, settings.TRAINING_USERNAME,
-                  settings.TRAINING_PASSWORD, settings.TRAINING_LOGIN_USER_FIELD,
+        fields = (endpoint, username,
+                  password, settings.TRAINING_LOGIN_USER_FIELD,
                   settings.TRAINING_LOGIN_PASSWORD_FIELD, settings.TRAINING_LOGIN_TOKEN_PATH)
         if not all(fields) or settings.TRAINING_LOGIN_SUCCESS_CODE is None:
             raise TrainingError('尚未配置培训账号及已确认的登录接口协议')
-        login_url = urlsplit(settings.TRAINING_LOGIN_URL)
+        login_url = urlsplit(endpoint)
         try:
             private_http = (login_url.scheme == 'http'
                             and settings.TRAINING_ALLOW_PRIVATE_HTTP_LOGIN
@@ -128,8 +137,8 @@ def from_settings(settings, *, transport: httpx.AsyncBaseTransport | None = None
             raise TrainingError('培训登录接口需 HTTPS；私网 IP 的 HTTP 登录需显式开启')
         if mode == 'mgmt_person' and not login_url.path.endswith('/user/login/v1'):
             raise TrainingError('管理平台登录路径应以 /user/login/v1 结尾')
-        payload = {settings.TRAINING_LOGIN_USER_FIELD: settings.TRAINING_USERNAME,
-                   settings.TRAINING_LOGIN_PASSWORD_FIELD: settings.TRAINING_PASSWORD}
+        payload = {settings.TRAINING_LOGIN_USER_FIELD: username,
+                   settings.TRAINING_LOGIN_PASSWORD_FIELD: password}
         if settings.TRAINING_LOGIN_USER_FIELD == settings.TRAINING_LOGIN_PASSWORD_FIELD:
             raise TrainingError('培训登录账号字段和密码字段不能相同')
         try:
@@ -145,7 +154,7 @@ def from_settings(settings, *, transport: httpx.AsyncBaseTransport | None = None
         try:
             async with httpx.AsyncClient(timeout=settings.TRAINING_TIMEOUT, transport=transport,
                                          follow_redirects=False, trust_env=not private_http) as client:
-                resp = await client.post(settings.TRAINING_LOGIN_URL, **kwargs)
+                resp = await client.post(endpoint, **kwargs)
             if not resp.is_success:
                 raise TrainingError(f'培训登录失败（HTTP {resp.status_code}）')
             body = resp.json()
@@ -168,7 +177,7 @@ def from_settings(settings, *, transport: httpx.AsyncBaseTransport | None = None
             uid = user.get('kingdeeUid') if isinstance(user, dict) else None
             if not isinstance(uid, (str, int)) or isinstance(uid, bool) or not str(uid).isdigit():
                 raise TrainingError('管理平台登录响应缺少本人 kingdeeUid，无法换发培训令牌')
-            exchange_url = (settings.TRAINING_LOGIN_URL.removesuffix('/user/login/v1')
+            exchange_url = (endpoint.removesuffix('/user/login/v1')
                             + '/user/dandang/user/token/' + quote(str(uid), safe=''))
             try:
                 async with httpx.AsyncClient(timeout=settings.TRAINING_TIMEOUT, transport=transport,
