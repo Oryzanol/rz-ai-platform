@@ -27,8 +27,9 @@ class ParkTests(unittest.IsolatedAsyncioTestCase):
         rows=await collect_details([p],request=request)
         self.assertTrue(rows[0]['history_unavailable'])
         self.assertEqual(rows[0]['users'],[])
-        with self.assertRaises(TrainingError):
-            await collect('test',datetime(2026,11,23,tzinfo=TZ),datetime(2026,11,30,tzinfo=TZ),plans=[p],request=request)
+        result=await collect('test',datetime(2026,11,23,tzinfo=TZ),datetime(2026,11,30,tzinfo=TZ),plans=[p],request=request)
+        self.assertEqual(result['activities'],[])
+        self.assertEqual(len(result['excluded_activities']),1)
 
     async def test_empty_department_zero_page_size(self):
         request = AsyncMock(return_value=dict(page=0,size=0,total=0,yearPlanTableVos=[]))

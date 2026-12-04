@@ -12,7 +12,9 @@ from reportlab.platypus import BaseDocTemplate, Frame, LongTable, NextPageTempla
 from reportlab.platypus.tableofcontents import TableOfContents
 
 from .analysis import analyze
-from .summary import reporting_week
+from .summary import reporting_week, release_label
+from reportlab.graphics.shapes import Drawing, Rect, String
+from reportlab.graphics.charts.piecharts import Pie
 
 BLUE = colors.HexColor('#134b70')
 TINT = colors.HexColor('#e9f3fa')
@@ -89,142 +91,118 @@ def render_pdf(snapshot, target: Path, font: str, scope: str):
     story = [p('培训数据分析周报', title), p(scope, heading),
              p(f'{captured}　报告周期：{period}　培训活动：{o["activities"]} 项', meta),
              Spacer(1, 18), p('目录', heading), toc, PageBreak(),
-             section('1. 培训发布概览', 'training-1')]
+             section('1. 培训概览', 'training-1')]
 
-    if snapshot.get('no_plan_departments'):
-        story.append(p('没有培训计划：' + '、'.join(snapshot['no_plan_departments']) + '。'))
-    if snapshot.get('park_overview'):
-        story.append(table(['园区', '培训活动数', '参训人次', '合格人次', '未合格人次', '合格率'],
-                           [[r['park'], r['activities'], r['person_records'], r['learning_complete'], r['learning_incomplete'], pct(r['learning_complete']/r['person_records']) if r['person_records'] else '—'] for r in snapshot['park_overview']],
-                           [85, 85, 85, 85, 85, 85]))
     cards = []
-    for label, value in [('培训活动总数', o['activities']), ('首考培训活动', first['activities']),
-                         ('补考培训活动', retake['activities']), ('培训合格率', pct(o['pass_rate']))]:
+    for label, value in [('统计周开展培训数', o['activities']), ('参训人数', o['people']),
+                         ('参训人次', o['total']), ('培训合格率', pct(o['pass_rate']))]:
         cards.append(Paragraph(f'<font color="#71859a" size="8">{escape(label)}</font><br/>'
                                f'<font color="#134b70" size="18">{escape(str(value))}</font>',
                                ParagraphStyle('Card', parent=body, leading=25, alignment=1)))
     card_table = Table([cards], colWidths=[127.5]*4)
     card_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), TINT),
                                    ('TOPPADDING', (0, 0), (-1, -1), 12), ('BOTTOMPADDING', (0, 0), (-1, -1), 12)]))
-    story += [card_table, Spacer(1, 16),
-              p(f"本期培训活动 {o['activities']} 项，应参训 {o['total']} 人次，已合格 {o['passed']} 人次，不合格 {o['pending']} 人次，培训合格率 {pct(o['pass_rate'])}。"),
-              p(f"参训人数为 {o['people']} 人。同一人参加多项培训时，参训人数只计一次，参训人次按每项培训分别累计。"),
-              table(['培训类型', '培训活动数', '参训人次', '合格人次', '不合格人次', '合格率'],
-                    [[x['type'], x['activities'], x['total'], x['passed'], x['pending'], pct(x['pass_rate'])] for x in a['by_type']],
-                    [80, 80, 90, 85, 90, 85]),
-              p('创建人分布', subheading),
-              table(['创建人', '培训活动数'], [[x['name'], x['activities']] for x in a['creators']], [255, 255]),
-              PageBreak(), section('2. 培训合格与到期情况', 'training-2'),
-              p('时间状态按取数时的开始、结束时间判定；全员合格按该项培训全部人员考试合格状态判定。'),
-              table(['时间状态', '培训活动数', '参训人次', '合格人次', '不合格人次', '合格率'],
-                    [[x['phase'], x['activities'], x['total'], x['passed'], x['pending'], pct(x['pass_rate'])]
-                     for x in a['by_phase'] if x['phase'] in ('已到期', '进行中')], [80, 80, 90, 85, 90, 85])]
-    for kind, anchor in [('首考', 'training-first'), ('补考', 'training-retake')]:
-        story.append(section(f'{kind}培训清单', anchor, level=1))
-        rows = [x for x in a['activities'] if x['type'] == kind]
-        detail_rows = [[x['name'], x['start'], x['end'], x['total'], x['passed'], x['pending'], pct(x['pass_rate'])] for x in rows]
-        story.append(table(['培训名称', '开始时间', '结束时间', '参训人次', '合格人次', '不合格人次', '合格率'],
-                           detail_rows or [[f'本期无{kind}培训活动', '—', '—', '—', '—', '—', '—']],
-                           [180, 75, 75, 45, 45, 45, 45]))
-
-    story += [NextPageTemplate('portrait'), PageBreak(), section('3. 不合格人员清单', 'training-3'),
-              p(f"本期不合格 {o['pending']} 人次，涉及 {o['pending_people']} 人，其中未观看 {o['unwatched']} 人次。"),
-              p('未观看名单依据接口无学习记录判定。不合格人员列示已有观看记录但培训考试状态尚未合格的人员；两列不重复。已有观看记录不等同于已完成视频或已参加考试。'),
-              table(['部门', '培训名称', '创建人', '开始时间', '结束时间', '未观看名单', '不合格人员'],
-                    [[x['dept'], x['activity'], x['creator'], x['start'], x['end'],
-                      '、'.join(x['unwatched']) or '—', '、'.join(x['unqualified']) or '—'] for x in a['exception_rows']],
-                    [70, 135, 45, 65, 65, 65, 65])]
+    story += [card_table, Spacer(1, 14),
+              p(f"本期培训活动 {o['activities']} 项，参训 {o['people']} 人、{o['total']} 人次；合格 {o['passed']} 人次，未合格 {o['pending']} 人次，合格率 {pct(o['pass_rate'])}。")]
+    if snapshot.get('published_count') is not None:
+        story.append(p(f"补充发布信息：上周按系统创建时间统计发布培训 {snapshot['published_count']} 项；下文均围绕上周开始的培训。", meta))
+    parks = snapshot.get('park_overview', [])
+    if parks:
+        story.append(section('园区培训概览', 'training-parks', level=1))
+        story += [table(['园区', '培训活动数', '参训人数', '参训人次', '未合格人次', '合格率'],
+                   [[r['park'],r['activities'],r['people'],r['person_records'],r['learning_incomplete'],
+                     pct(r['learning_complete']/r['person_records']) if r['person_records'] else '—'] for r in parks], [85]*6)]
+        highest = max(parks, key=lambda r:r['activities'])
+        story.append(p(f"{highest['park']}园区本期开始的培训活动最多，共 {highest['activities']} 项；各园区合格率按合格人次除以应参训人次计算。"))
+    story.append(section('培训首补考构成', 'training-types', level=1))
+    if first['activities']+retake['activities']:
+        drawing=Drawing(510,115)
+        pie=Pie();pie.x=5;pie.y=5;pie.width=100;pie.height=100
+        pie.data=[first['activities'],retake['activities']];pie.labels=['','']
+        pie.slices[0].fillColor=BLUE;pie.slices[1].fillColor=colors.HexColor('#69b9b0')
+        drawing.add(pie)
+        for i,(label,value,color) in enumerate([('首考',first['activities'],BLUE),('补考',retake['activities'],colors.HexColor('#69b9b0'))]):
+            drawing.add(Rect(135,75-i*30,10,10,fillColor=color,strokeColor=None))
+            drawing.add(String(155,76-i*30,f'{label}培训：{value} 项',fontName='RzTraining',fontSize=10))
+        story.append(drawing)
+    story += [table(['培训类型','培训活动数','参训人数','参训人次','未合格人次','合格率'],
+                    [[x['type'],x['activities'],x['people'],x['total'],x['pending'],pct(x['pass_rate'])] for x in a['by_type']],[85]*6),
+              p(f"首考培训 {first['activities']} 项，合格率 {pct(first['pass_rate'])}；补考培训 {retake['activities']} 项，合格率 {pct(retake['pass_rate'])}。人数按人员ID去重，人次按每项培训分别累计。"),
+              PageBreak(), section('2. 年度计划执行','training-2')]
+    from .plan_timing import report_timing
+    timing = report_timing(snapshot, snapshot['publication_timing']) if 'publication_timing' in snapshot else None
+    if timing is not None:
+        published = {r['activity']['id']:r['activity'] for r in snapshot['activities']}
+        published_retakes = sum(release_label(r['name'])=='补考' for r in published.values())
+        summary_headers = ['统计周开展培训数','纳入核对（首考）','符合计划','不符合计划','符合率']
+        summary_values = [len(published), timing['total'], timing['matched'], timing['mismatched'], pct(timing['matched']/timing['total']) if timing['total'] else '—']
+        if timing['unconfirmed']:
+            summary_headers.insert(4,'待确认')
+            summary_values.insert(4,timing['unconfirmed'])
+        story.append(table(summary_headers,[summary_values],[510/len(summary_headers)]*len(summary_headers)))
+        story.append(p(f"本期开始培训 {len(published)} 项，其中补考 {published_retakes} 项不参与计划开始周核对；符合率按符合计划的首考数除以纳入核对的首考总数计算。本节与第一章使用相同统计范围。"))
+        from .plan_timing import mismatch_reason
+        mismatches=[r for r in timing['details'] if r['status']=='不符合']
+        if mismatches:
+            story += [section('培训计划时间偏差明细','training-plan-mismatches',level=1),
+                      table(['部门','培训名称','发布人','开始时间','计划安排周','不符合原因'],
+                            [[r.get('department','未提供'),r['training_name'],r.get('creator','未提供'),r['published_at'],
+                              '\n'.join(r['planned_weeks']),mismatch_reason(r)] for r in mismatches],[45,140,40,70,90,125])]
+        if timing['unconfirmed']:
+            story += [p('待确认表示尚不能唯一确定培训主题或计划周，不认定为发布时间不符合。'),
+                      table(['部门','培训名称','待确认原因'],[[r.get('department','未提供'),r['training_name'],r['reason']] for r in timing['details'] if r['status']=='待确认'],[80,230,200])]
+    else:
+        story.append(p('年度计划核对数据尚未取得。'))
+    story += [PageBreak(), section('3. 培训进行与人员合格','training-3'),
+              p('时间状态按取数时的开始、结束时间判定；全员合格按该项培训全部人员完成状态判定。'),
+              table(['时间状态','培训活动数','参训人次','合格人次','不合格人次','合格率'],
+                    [[x['phase'],x['activities'],x['total'],x['passed'],x['pending'],pct(x['pass_rate'])]
+                     for x in a['by_phase'] if x['phase'] in ('已到期','进行中')],[80,80,90,85,90,85]),
+              section('未合格培训','training-pending-activities',level=1)]
+    incomplete=[x for x in a['activities'] if x['phase']=='已到期' and (x['pending'] or x['unknown'])]
+    story.append(table(['培训类型','培训名称','开始时间','结束时间','未合格人次'],
+                       [[x['type'],x['name'],x['start'],x['end'],x['pending']] for x in sorted(incomplete,key=lambda x:(x['type']!='首考',x['name']))], [50,210,90,90,70]))
+    expired_pending = [x for x in a['pending'] if x['phase']=='已到期']
+    expired_people = len({x['user_id'] for x in expired_pending})
+    expired_unwatched = sum(x['watch_status']=='未观看' for x in expired_pending)
+    story += [section('未合格人员清单','training-pending-people',level=1),
+              p(f"已到期培训中未合格 {len(expired_pending)} 人次，涉及 {expired_people} 人，其中未观看 {expired_unwatched} 人次。首考与补考按类型分组排列于同一张表。")]
+    # Retain one table; use the source pending records to keep training type explicit.
+    activity_types={x['name']:x['type'] for x in a['activities']}
+    exceptions=sorted(a['exception_rows'],key=lambda x:(activity_types.get(x['activity'])!='首考',x['activity'],x['dept']))
+    story.append(table(['类型','部门','培训名称','创建人','开始时间','结束时间','未观看名单','不合格人员'],
+                       [[activity_types.get(x['activity'],'未提供'),x['dept'],x['activity'],x['creator'],x['start'],x['end'],
+                         '、'.join(x['unwatched']) or '—','、'.join(x['unqualified']) or '—'] for x in exceptions], [30,65,115,35,60,60,70,75]))
 
     history = a.get('retake_history')
-    from .retake_history import tracking_table, unresolved_history
-    tracking = tracking_table(unresolved_history(history or {}))
-    # Keep four retake groups per horizontal panel rather than shrinking the text.
-    base_widths = [82, 170, 50, 76, 76, 100, 108]
-    round_widths = [110, 76, 76]
-    page_width = max(landscape(A3)[0], 84 + sum(base_widths) + min(4, len(tracking['rounds'])) * sum(round_widths))
-    history_size = (page_width, landscape(A3)[1]) if tracking['rows'] else A4
-    story += [NextPageTemplate('history'), PageBreak(), section('4. 培训遗留问题汇总', 'training-4')]
-    unavailable = sum(r.get('history_unavailable', False) for r in (history or {}).get('records', []))
-    if unavailable:
-        story.append(p(f'有 {unavailable} 项历史培训缺少课程，无法确认相关人员连续三次未通过，需核对。', meta))
+    from .retake_history import compact_unresolved
+    compact = compact_unresolved(history or {})
+    history_size = A4
+    story += [PageBreak(), section('4. 遗留问题','training-4')]
     if history is None:
         story.append(p('补考历史尚未采集。'))
-    elif not tracking['rows']:
-        story.append(p('本期无截至本次补考连续三次未通过的培训遗留问题。'))
+    elif not compact:
+        story.append(p('本期可核验的已到期培训中，未发现连续两次未通过的人员。'))
     else:
-        story.append(p(f"名单状态截至 {history['snapshot_at'][:16].replace('T', ' ')}。", meta))
-        numbers = tracking['rounds']
-        for offset in range(0, len(numbers), 4):
-            panel = numbers[offset:offset+4]
-            if offset:
-                story += [PageBreak(), p('培训遗留问题汇总（续表）', heading)]
-            base_headers = ['部门', '培训名称', '创建人', '开始时间', '结束时间', '未观看名单', '不合格人员']
-            top, lower = list(base_headers), [''] * 7
-            spans = [('SPAN', (i, 0), (i, 1)) for i in range(7)]
-            for number in panel:
-                numeral = {1:'一', 2:'二', 3:'三', 4:'四', 5:'五', 6:'六', 7:'七', 8:'八', 9:'九', 10:'十'}.get(number, str(number))
-                col = len(top)
-                top += [f'第{numeral}次补考', '', '']
-                lower += ['不合格人员', '开始时间', '结束时间']
-                spans.append(('SPAN', (col, 0), (col+2, 0)))
-            rows = []
-            for row in tracking['rows']:
-                values = [row[k] for k in ('department', 'training', 'creator', 'start', 'end', 'unwatched', 'unqualified')]
-                for number in panel:
-                    attempt = row['retakes'].get(number, {})
-                    values += [attempt.get(k, '—') for k in ('unqualified', 'start', 'end')]
-                rows.append(values)
-            widths = base_widths + round_widths * len(panel)
-            widths[1] += page_width - 84 - sum(widths)
-            t = LongTable([[p(c, small) for c in row] for row in [top, lower] + rows],
-                          colWidths=widths, repeatRows=2, hAlign='LEFT')
-            t.setStyle(TableStyle(spans + [
-                ('BACKGROUND', (0, 0), (-1, 1), colors.HexColor('#91abd8')),
-                ('GRID', (0, 0), (-1, -1), .4, colors.HexColor('#6f86aa')),
-                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-                ('VALIGN', (0, 0), (-1, 1), 'MIDDLE'),
-                ('ALIGN', (0, 0), (-1, 1), 'CENTER'),
-                ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
-                ('TOPPADDING', (0, 0), (-1, -1), 8), ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-                ('ROWBACKGROUNDS', (0, 2), (-1, -1), [colors.white, TINT]),
-            ]))
-            story.append(t)
+        story.append(table(['人员所在部门','人员名称','连续未通过次数','对应考试名称'],
+                           [[r['dept'],r['name'],r['failures'],'\n'.join(f"{i+1}. {name}" for i,name in enumerate(r['exams']))] for r in compact], [100,60,80,270]))
 
-    story += [NextPageTemplate('portrait'),              PageBreak(), section('5. 跟进建议与统计说明', 'training-5')]
-    if o['unwatched']:
-        story.append(p(f"建议对应部门跟进未观看的 {o['unwatched']} 人次，先完成视频学习，再按培训要求参加考试。"))
-    if o['pending'] > o['unwatched']:
-        story.append(p(f"另有 {o['pending'] - o['unwatched']} 人次需核对视频完成情况、考试结果或状态同步情况，按清单逐项跟进。"))
-    if not o['pending'] and not o['unknown']:
-        story.append(p('本期参训名单已全部合格，保留本期记录，按下周培训安排继续跟进。'))
-    story += [p('统计说明', subheading),
-              p(f'主统计时间范围：培训的创建、开始、结束时间均在 {period} 内，区间为上周一 00:00 至本周一 00:00，不含本周一。第四章仅以同一统计周内发布并结束的补考追溯连续三次未通过人员的历史，历史记录不计入主统计总量。'),
-              p('人数与人次：参训人数按人员 ID 计算，同一个人只计一次；参训人次按每项培训分别计数。'),
-              p('合格口径：按业务确认，培训合格等于考试合格，以平台完成状态统计。合格率为合格人次除以应参训人次。'),
-              p('观看口径：观看次数和学习时长均为 0，且首次学习时间为空，列为未观看；观看状态缺少依据时标注待核对。'),
-              p(f'数据状态：主统计合格结果为 {captured} 的系统快照；第四章名单状态的取数时间在表前单独注明。完整培训记录及计算结果可在报告详情下载。')]
-
-    timing = snapshot.get('publication_timing')
-    if timing is not None:
-        from .plan_timing import conclusion
-        items = [section('上周发布培训与上周培训计划核对', 'training-plan-timing', level=1),
-                 p(conclusion(timing)),
-                 p('仅核对对应培训类的首考发布周，以创建时间确定发布周，与年度计划安排周比较；本节不按培训结束时间筛选，不检查对象覆盖、漏发或补考。'),
-                 p(f"核对首考培训活动 {timing['total']} 项：符合 {timing['matched']} 项，不符合 {timing['mismatched']} 项，待确认 {timing['unconfirmed']} 项。"),
-                 table(['培训类', '首考培训活动数', '发布周', '年度计划安排周', '结果'],
-                       [[g['project'], g['count'], g['published_week'], '、'.join(g['planned_weeks']) or '未确认', g['status']] for g in timing['groups']],
-                       [140, 80, 70, 160, 60])]
-        mismatches = [r for r in timing['details'] if r['status'] == '不符合']
-        if mismatches:
-            items += [section('不符合年度计划的培训明细', 'training-plan-mismatches', level=1),
-                      table(['部门', '培训名称', '发布人', '发布时间', '计划安排周', '不符合原因'],
-                            [[r.get('department', '未提供'), r['training_name'], r.get('creator', '未提供'),
-                              r['published_at'], '\n'.join(r['planned_weeks']), r['reason']] for r in mismatches],
-                            [45, 140, 40, 70, 90, 125])]
-        if timing['unconfirmed']:
-            items.append(p('待确认表示主题或计划周安排尚不能确定，不认定为发布时间不符合。'))
-        index = next(i for i, flow in enumerate(story) if getattr(flow, '_training_anchor', None) == 'training-2')
-        story[index-1:index-1] = items
+    story += [NextPageTemplate('portrait'), PageBreak(), section('5. 周度对比','training-5')]
+    previous = snapshot.get('previous_week', {})
+    if previous.get('available'):
+        before = previous['overview']
+        period_before = previous['snapshot']['start'][:10]+' 至 '+(datetime.fromisoformat(previous['snapshot']['end_exclusive'])-timedelta(days=1)).strftime('%Y-%m-%d')
+        story.append(p(f'本期（{period}）与前一统计周（{period_before}）使用相同园区、部门及时间筛选口径。人员状态均为各次取数时的快照。'))
+        metrics=[('培训活动数','activities'),('参训人数','people'),('参训人次','total'),('合格人次','passed'),('未合格人次','pending'),('未合格人数','pending_people'),('未观看人次','unwatched')]
+        story.append(table(['指标','前一周','本期','变化'],[[name,before[key],o[key],f"{o[key]-before[key]:+d}"] for name,key in metrics]+[
+            ['合格率',pct(before['pass_rate']),pct(o['pass_rate']),f"{(o['pass_rate']-before['pass_rate'])*100:+.2f} 个百分点" if o['pass_rate'] is not None and before['pass_rate'] is not None else '无可比基数']], [150,110,110,140]))
+        delta = o['activities']-before['activities']
+        story.append(p(f"本期培训活动数较前一周{'增加' if delta>=0 else '减少'} {abs(delta)} 项，参训人次变化 {o['total']-before['total']:+d}，未合格人次变化 {o['pending']-before['pending']:+d}。培训数量和参训规模同时变化，合格率与未合格人数需结合阅读。"))
+        if o['pass_rate'] is not None and before['pass_rate'] is not None:
+            story.append(p(f"本期合格率较前一周变化 {(o['pass_rate']-before['pass_rate'])*100:+.2f} 个百分点。两周的培训主题和人员构成可能不同，这一差异反映汇总结果变化，不能单独证明培训效果改善或下降。"))
+    else:
+        story.append(p('前一统计周数据尚未取得，暂不作周度比较，避免将缺失数据当作零。'))
+    story += [Spacer(1,14), p(f'统计说明：人员状态为取数时快照（{captured}），无法还原历史截止状态。主统计仅按培训开始时间在报告周内筛选；历史记录不重复计入本期总量。', meta)]
 
     def decorate(canvas, doc):
         canvas.setFont('RzTraining', 7)

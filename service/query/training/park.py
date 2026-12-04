@@ -12,7 +12,7 @@ from .plan_timing import fetch_plans, audit
 from .retake_history import collect_history
 
 
-async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-collection', scope_id='langfang_park'):
+async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-collection', scope_id='langfang_park', include_previous=False):
     scopes = json.loads(Path(filename).read_text())
     gate = asyncio.Semaphore(3)
     async def department(scope):
@@ -21,6 +21,9 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
             if os.environ.get('TRAINING_PARK_RESUME') == '1' and cache.exists():
                 cached = json.loads(cache.read_text())
                 cached['scope'] = scope
+                if cached['snapshot'].get('selection_field') != 'startTime':
+                    cached['snapshot'] = await collect(scope['category_id'], start, end, plans=cached['plans'])
+                    cache.write_text(json.dumps(cached, ensure_ascii=False));cache.chmod(0o600)
                 cached['timing'] = audit(cached['snapshot'], cached['annual'])
                 return cached
             checks = {}
@@ -45,7 +48,7 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
     plans, rows, excluded, timing = {}, {}, {}, {}
     for d in departments:
         name=d['scope']['name']
-        for p in d['plans']: plans[p['id']]=p
+        for p in d['plans']: plans[p['id']]={**p, 'report_department': name}
         for key in ('activities','out_of_period_activities'):
             for row in d['snapshot'].get(key,[]):
                 aid=row['activity']['id']
@@ -77,5 +80,10 @@ async def collect_park(filename, start, end, *, checkpoint_dir='.local/park-coll
         key=(i['project'] or '培训类待确认',i['published_week'],tuple(i['planned_weeks']),i['status'])
         g=groups.setdefault(key,dict(project=key[0],published_week=key[1],planned_weeks=list(key[2]),status=key[3],count=0));g['count']+=1
     snapshot['publication_timing']=dict(total=len(timing),matched=counts['符合'],mismatched=counts['不符合'],unconfirmed=counts['待确认'],details=list(timing.values()),groups=list(groups.values()))
+    if include_previous:
+        from .comparison import previous_week
+        snapshot['previous_week'] = await previous_week(snapshot, departments)
+    from .summary import published_count
+    snapshot['published_count'] = await published_count(list(plans.values()), start, end, [*snapshot['activities'], *snapshot['excluded_activities']])
     snapshot['retake_history']=await collect_history(snapshot,list(plans.values()))
     return snapshot

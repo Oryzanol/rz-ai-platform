@@ -159,9 +159,15 @@ export async function listReportPresets(
 }
 
 /** 取报告产物（PDF）为 Blob —— 该端点需 Bearer 头，iframe 带不了，必须先 fetch。 */
+export async function refreshPresetRun(run: PresetRun): Promise<PresetRun> {
+  const resp = await client.get(`/scheduled-tasks/presets/runs/${run.run_id}/metadata`);
+  return { ...run, ...resp.data.data };
+}
+
 export async function fetchPresetArtifactBlob(runId: string, filename: string): Promise<Blob> {
   const token = getAccessToken();
   const resp = await fetch(presetArtifactUrl(runId, filename), {
+    cache: 'no-store',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!resp.ok) throw new Error('报告文件获取失败');

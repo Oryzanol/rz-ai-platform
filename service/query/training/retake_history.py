@@ -4,7 +4,7 @@ import re
 
 from .analysis import topic
 from .client import get
-from .summary import TZ, collect_details, created_at, exclude_invalid, release_label, reporting_week
+from .summary import TZ, collect_details, started_at, exclude_invalid, release_label, reporting_week
 
 
 async def collect_history(snapshot, plans, *, request=get):
@@ -19,12 +19,12 @@ async def collect_history(snapshot, plans, *, request=get):
         groups.setdefault(topic(p['name']), []).append(p)
     needed, selection = {}, []
     for name, retakes in sorted(groups.items()):
-        cutoff = max(created_at(p) for p in retakes)
+        cutoff = max(started_at(p) for p in retakes)
         # Preserve original department/year/week in topic; never fuzzy-match recurring trainings.
-        candidates = [p for p in plans if topic(p['name']) == name and created_at(p) <= cutoff]
+        candidates = [p for p in plans if topic(p['name']) == name and started_at(p) <= cutoff]
         candidates = {p['id']: p for p in candidates}
         candidates.update({p['id']: p for p in retakes})
-        ordered = sorted(candidates.values(), key=lambda p: (p['createdAt'], p['id']))
+        ordered = sorted(candidates.values(), key=lambda p: (p['startTime'], p['id']))
         needed.update({p['id']: p for p in ordered})
         selection.append((name, ordered, {p['id'] for p in retakes}))
     records = await collect_details(list(needed.values()), request=request)
@@ -38,11 +38,11 @@ async def collect_history(snapshot, plans, *, request=get):
         first = [p for p in ordered if release_label(p['name']) == '首考']
         status = ('已匹配首考及历次补考' if len(first) == 1 else
                   '未找到同名首考，关联待确认' if not first else '存在多个同名首考，关联待确认')
-        if len(first) == 1 and any(created_at(p) < created_at(first[0]) for p in ordered if p['id'] in seed_ids):
-            status = '补考发布时间早于同名首考，关联待确认'
+        if len(first) == 1 and any(started_at(p) < started_at(first[0]) for p in ordered if p['id'] in seed_ids):
+            status = '补考开始时间早于同名首考，关联待确认'
         elif len(first) == 1:
             # Earlier retakes cannot belong to a later first attempt.
-            ordered = [p for p in ordered if created_at(p) >= created_at(first[0])]
+            ordered = [p for p in ordered if started_at(p) >= started_at(first[0])]
         attempts = []
         for p in ordered:
             users = records[p['id']]['users']
@@ -58,7 +58,7 @@ async def collect_history(snapshot, plans, *, request=get):
         output.append(dict(topic=name, relation=status, attempts=attempts))
     return dict(snapshot_at=datetime.now(TZ).isoformat(), groups=output,
                 records=list(records.values()), excluded_activities=filtered['excluded_activities'],
-                rule='以报告周内发布、开始并结束的补考为入口，保留原培训部门年份周次，追溯至本期最后一次补考发布时的全部同名记录')
+                rule='以报告周内开始的补考为入口，保留原培训部门年份周次，追溯至本期最后一次补考开始时的全部同名记录')
 
 
 def tracking_table(history):
@@ -136,21 +136,27 @@ def tracking_table(history):
 
 
 def unresolved_history(history):
-    """Keep any participant with three consecutive incomplete attempts at this issue's retake."""
+    """Keep any participant with two consecutive incomplete attempts at this issue's retake."""
     from copy import deepcopy
     result = deepcopy(history)
     records = {r['activity']['id']: r for r in result.get('records', [])}
+    as_of = datetime.fromisoformat(history['snapshot_at']) if history.get('snapshot_at') else datetime.now(TZ)
+    def expired(a):
+        try:
+            return datetime.strptime(a['end'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=TZ) <= as_of
+        except (ValueError,TypeError,KeyError):
+            return False
     selected = []
     kept_records = {}
     for group in result.get('groups', []):
         if group['relation'] != '已匹配首考及历次补考':
             continue
         attempts = group['attempts']
-        endpoints = [i for i, a in enumerate(attempts) if a['type'] == '补考' and a['in_report_week']]
+        endpoints = [i for i, a in enumerate(attempts) if a['type'] == '补考' and a['in_report_week'] and expired(a)]
         if not endpoints:
             continue
         chain = attempts[:max(endpoints)+1]
-        if len(chain) < 3 or chain[0]['type'] != '首考':
+        if len(chain) < 2 or chain[0]['type'] != '首考' or not all(expired(a) for a in chain[-2:]):
             continue
         # Missing or duplicate numbered rounds cannot establish consecutive attempts.
         valid = True
@@ -163,7 +169,7 @@ def unresolved_history(history):
         rosters = [{u['userId']: u for u in records.get(a['activity_id'], {}).get('users', [])} for a in chain]
         eligible = {uid for uid in rosters[-1]
                     if all(uid in roster and roster[uid].get('isCompletion') is False
-                           for roster in rosters[-3:])}
+                           for roster in rosters[-2:])}
         if not eligible:
             continue
         group['attempts'] = chain
@@ -177,4 +183,30 @@ def unresolved_history(history):
             a['unknown'] = [u for u in a['unknown'] if u['userId'] in eligible]
     result['groups'] = selected
     result['records'] = list(kept_records.values())
+    return result
+
+
+def compact_unresolved(history):
+    selected = unresolved_history(history)
+    records = {r['activity']['id']:r for r in selected['records']}
+    result = []
+    for group in selected['groups']:
+        for uid in group['unresolved_user_ids']:
+            failed = []
+            person = None
+            for attempt in reversed(group['attempts']):
+                try:
+                    deadline = datetime.strptime(attempt['end'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=TZ)
+                    as_of = datetime.fromisoformat(history['snapshot_at']) if history.get('snapshot_at') else datetime.now(TZ)
+                    if deadline > as_of:
+                        break
+                except (KeyError, ValueError, TypeError):
+                    break
+                user = next((u for u in records[attempt['activity_id']]['users'] if u['userId']==uid), None)
+                if user is None or user.get('isCompletion') is not False:
+                    break
+                person = person or user
+                failed.append(attempt['name'])
+            result.append(dict(dept=person.get('deptName') or '部门未提供',name=person.get('name') or '姓名未提供',
+                               failures=len(failed),exams=list(reversed(failed))))
     return result
