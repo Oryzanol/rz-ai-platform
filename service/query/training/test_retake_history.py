@@ -9,6 +9,7 @@ from .test_analysis import row, snapshot
 def attempt(aid, name, date, results):
     r = row(aid, name, results)
     r['activity']['createdAt'] = date
+    r['activity']['startTime'] = date
     return r
 
 
@@ -49,12 +50,13 @@ class RetakeHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(g['attempts'][0]['in_report_week'])
         self.assertTrue(g['attempts'][2]['in_report_week'])
 
-    async def test_future_ending_retakes_cannot_seed_report_even_when_published_last_week(self):
+    async def test_future_ending_retakes_seed_report_when_started_last_week(self):
         r = attempt('r', '培训（重考1）', '2026-11-29 16:00:01', [('u', False)])
         r['activity'].update(startTime='2026-11-29 16:10:00', endTime='2026-12-06 16:10:00')
         for seeds, outside in (([r], []), ([], [r])):
             h, calls = await self.gather_history([r], seeds, outside=outside)
-            self.assertEqual((h['groups'], calls), ([], []))
+            self.assertEqual(len(h['groups']), 1)
+            self.assertEqual(calls, [('r', 1)])
 
     async def test_multiple_seeds_do_not_duplicate_chain_or_fetch(self):
         rows = [attempt('1', '培训（重考1）', '2026-11-23 08:00:00', [('u', False)]),
@@ -127,15 +129,15 @@ class RetakeHistoryTests(unittest.IsolatedAsyncioTestCase):
         h, _ = await self.gather_history(rows, [rows[1], rows[3]])
         self.assertTrue(all(g['relation'] == '已匹配首考及历次补考' for g in h['groups']))
 
-    async def test_unresolved_requires_three_consecutive_failures(self):
+    async def test_unresolved_requires_two_consecutive_failures(self):
         rows = [attempt('f', '培训', '2026-11-09 08:00:00', [('a', False), ('b', True), ('c', False), ('d', False)]),
                 attempt('r1', '培训（重考1）', '2026-11-16 08:00:00', [('a', False), ('b', False), ('c', None), ('d', False), ('new', False)]),
                 attempt('r2', '培训（重考2）', '2026-11-23 08:00:00', [('a', False), ('b', False), ('c', False), ('d', True), ('new', False)])]
         h, _ = await self.gather_history(rows, [rows[2]])
         filtered = unresolved_history(h)
-        self.assertEqual(filtered['groups'][0]['unresolved_user_ids'], ['a'])
+        self.assertEqual(filtered['groups'][0]['unresolved_user_ids'], ['a', 'b', 'new'])
         self.assertEqual(len(filtered['groups'][0]['attempts']), 3)
-        self.assertTrue(all([u['userId'] for u in r['users']] == ['a'] for r in filtered['records']))
+        self.assertTrue(all(set(u['userId'] for u in r['users']) <= {'a','b','new'} for r in filtered['records']))
         self.assertEqual(len(h['records'][0]['users']), 4)  # raw history is preserved
         rows[2]['activity']['name'] = '培训（重考3）'
         h, _ = await self.gather_history(rows, [rows[2]])
@@ -149,6 +151,23 @@ class RetakeHistoryTests(unittest.IsolatedAsyncioTestCase):
         result = unresolved_history(h)
         self.assertEqual(result['groups'][0]['unresolved_user_ids'], ['new', 'original'])
         self.assertEqual(len(result['groups'][0]['attempts']), 4)
+
+    async def test_two_failures_include_first_retake_but_pass_or_missing_breaks_streak(self):
+        rows=[attempt('f','培训','2026-11-16 08:00:00',[('a',False),('b',True)]),
+              attempt('r1','培训（补考1）','2026-11-23 08:00:00',[('a',False),('b',False),('new',False)])]
+        h,_=await self.gather_history(rows,[rows[-1]])
+        self.assertEqual(unresolved_history(h)['groups'][0]['unresolved_user_ids'], ['a'])
+        rows[-1]['users'][0]['isCompletion']=True
+        h,_=await self.gather_history(rows,[rows[-1]])
+        self.assertEqual(unresolved_history(h)['groups'], [])
+
+    async def test_ongoing_retake_is_not_a_second_failure(self):
+        rows=[attempt('f','培训','2026-11-16 08:00:00',[('a',False)]),attempt('r1','培训（补考1）','2026-11-23 08:00:00',[('a',False)])]
+        rows[0]['activity']['endTime']='2026-11-22 23:59:59'
+        rows[1]['activity']['endTime']='2026-12-06 23:59:59'
+        h,_=await self.gather_history(rows,[rows[1]])
+        h['snapshot_at']='2026-12-04T18:00:00+08:00'
+        self.assertEqual(unresolved_history(h)['groups'],[])
 
     def test_monday_six_schedule_in_shanghai(self):
         from service.scheduled_task.training_report import CRON

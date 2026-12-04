@@ -4,7 +4,7 @@ from .plan_timing import audit, fetch_plans, conclusion
 
 
 def training(aid, name, date='2026-11-23 10:00:00'):
-    return {'activity': {'id': aid, 'name': name, 'createdAt': date, 'endTime': '2026-12-06 00:00:00'}}
+    return {'activity': {'id': aid, 'name': name, 'createdAt': date, 'startTime': date, 'endTime': '2026-11-29 23:59:59'}}
 
 
 def snapshot(rows, outside=None):
@@ -17,8 +17,8 @@ def plan(name='供应商管理流程', date='2026-11-23 00:00:00'):
 
 
 class PlanTimingTests(unittest.IsolatedAsyncioTestCase):
-    def test_matching_week_ignores_end_dates_and_link_flag(self):
-        s = snapshot([], [training('1', 'LFA8-供应商管理流程（2026年48周）'),
+    def test_matching_week_uses_report_scope_and_ignores_link_flag(self):
+        s = snapshot([training('1', 'LFA8-供应商管理流程（2026年48周）'),
                           training('2', 'LFA8-供应商管理流程（重考1）')])
         r = audit(s, {'items': [plan()]})
         self.assertEqual((r['total'], r['matched'], r['mismatched']), (1, 1, 0))
@@ -79,6 +79,11 @@ class PlanTimingTests(unittest.IsolatedAsyncioTestCase):
         r = audit(snapshot([training('1', pairs[2][0])]), {'items': [plan(pairs[2][1], '2026-11-30 00:00:00')]})
         self.assertEqual(r['mismatched'], 1)
         self.assertEqual(audit(snapshot([training('1', '精密空调维护培训')]), {'items': [plan('精密空调操作培训')]})['unconfirmed'], 1)
+
+    def test_cross_week_end_included_when_started_in_report_week(self):
+        r = training('future','供应商管理流程')
+        r['activity']['endTime']='2026-12-06 23:59:59'
+        self.assertEqual(audit(snapshot([r]),{'items':[plan()]})['total'],1)
 
     async def test_complete_annual_plan_pagination(self):
         calls = []

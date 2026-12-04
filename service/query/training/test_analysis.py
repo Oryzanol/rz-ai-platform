@@ -77,6 +77,12 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(a['pending'], [])
         self.assertEqual(a['published'], [])
 
+    def test_ongoing_pending_stays_in_overview_but_not_exception_list(self):
+        a=analyze(snapshot([row('done','到期培训',[('a',False)]),row('ongoing','进行培训',[('b',False)],end='2026-12-06 23:59:59')]))
+        self.assertEqual(a['overview']['pending'],2)
+        self.assertEqual([r['activity'] for r in a['exception_rows']],['到期培训'])
+        self.assertEqual(len(a['pending']),2)
+
     def test_phase_boundary_and_invalid_dates(self):
         p = row('1', '活动', [])['activity']
         self.assertEqual(phase(p, datetime(2026, 11, 29, 23, 59, 59, tzinfo=TZ)), '已到期')
