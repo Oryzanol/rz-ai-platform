@@ -27,6 +27,13 @@ def created_at(plan):
         raise TrainingError('培训活动缺少有效 createdAt，无法保证按发布周完整筛选') from None
 
 
+def started_at(plan):
+    try:
+        return datetime.strptime(plan['startTime'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=TZ)
+    except (KeyError, TypeError, ValueError):
+        raise TrainingError('培训缺少开始时间，无法确认所属培训周') from None
+
+
 def release_label(name: str):
     # Business rule confirmed by the user: 重考 in the activity name means a retake.
     return '补考' if any(word in (name or '') for word in ('重考', '补考')) else '首考'
@@ -37,34 +44,26 @@ def exclude_invalid(snapshot):
     valid = []
     excluded = {r['activity']['id']: r for r in snapshot.get('excluded_activities', [])}
     for row in snapshot['activities']:
-        if row.get('no_learners') is True and row.get('source_message') == '计划没有包含任何学员':
+        if ((row.get('no_learners') is True and row.get('source_message') == '计划没有包含任何学员')
+                or (row.get('history_unavailable') is True and row.get('source_message') == '计划没有包含任何课程')):
             excluded[row['activity']['id']] = row
         else:
             valid.append(row)
     return {**snapshot, 'activities': valid, 'excluded_activities': list(excluded.values()),
-            'exclusion_rule': '接口明确返回计划没有包含任何学员的活动视为失效，不纳入任何培训统计'}
+            'exclusion_rule': '接口明确返回没有学员或没有课程的空培训不纳入任何培训统计'}
 
 
 def reporting_week(snapshot):
-    """Only training created, started and ended inside the same reporting week."""
-    snapshot = exclude_invalid(snapshot)
+    """Include training exactly by its start time in the report's half-open week."""
     start, end = datetime.fromisoformat(snapshot['start']), datetime.fromisoformat(snapshot['end_exclusive'])
-    included = []
-    outside = {r['activity']['id']: r for r in snapshot.get('out_of_period_activities', [])}
-    for row in snapshot['activities']:
-        p = row['activity']
-        try:
-            began = datetime.strptime(p['startTime'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=TZ)
-            ended = datetime.strptime(p['endTime'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=TZ)
-        except (KeyError, TypeError, ValueError):
-            raise TrainingError('培训时间字段缺失，无法确认所属培训周') from None
-        if start <= created_at(p) < end and start <= began <= ended < end:
-            included.append(row)
-        else:
-            outside[p['id']] = row
-    return {**snapshot, 'activities': included, 'out_of_period_activities': list(outside.values()),
-            'selection_field': 'createdAt,startTime,endTime',
-            'period_rule': '创建、开始、结束均在同一报告周内，区间左闭右开'}
+    rows = {r['activity']['id']:r for key in ('out_of_period_activities','activities') for r in snapshot.get(key,[])}
+    snapshot = exclude_invalid({**snapshot, 'activities':list(rows.values())})
+    rows = {r['activity']['id']:r for r in snapshot['activities']}
+    included, outside = [], []
+    for row in rows.values():
+        (included if start <= started_at(row['activity']) < end else outside).append(row)
+    return {**snapshot,'activities':included,'out_of_period_activities':outside,
+            'selection_field':'startTime','period_rule':'仅以培训开始时间落入报告周筛选，区间左闭右开'}
 
 
 async def list_plans(category: str, *, request=get):
@@ -133,13 +132,11 @@ async def collect_details(plans, *, request=get):
 
 async def collect(category: str, start: datetime, end: datetime, *, request=get, plans=None):
     plans = await list_plans(category, request=request) if plans is None else plans
-    selected = sorted([p for p in plans if start <= created_at(p) < end],
-                      key=lambda p: (p['createdAt'], p['id']))
+    selected = sorted([p for p in plans if start <= started_at(p) < end],
+                      key=lambda p: (p['startTime'], p['id']))
     records = await collect_details(selected, request=request)
-    if any(r.get('history_unavailable') for r in reporting_week(dict(activities=records,start=start.isoformat(),end_exclusive=end.isoformat()))['activities']):
-        raise TrainingError('本期培训缺少课程，无法生成完整统计')
     return reporting_week({'category_id': category, 'start': start.isoformat(), 'end_exclusive': end.isoformat(),
-            'snapshot_at': datetime.now(TZ).isoformat(), 'selection_field': 'createdAt',
+            'snapshot_at': datetime.now(TZ).isoformat(), 'selection_field': 'startTime',
             'scan_time_range': ['2000-01-01 00:00:00', '2100-01-01 00:00:00'], 'scanned_activities': len(plans),
             'activities': records})
 
@@ -153,3 +150,21 @@ def facts(snapshot):
             'learning_incomplete': sum(u.get('isCompletion') is False for u in users),
             'learning_unknown': sum(u.get('isCompletion') is not True and u.get('isCompletion') is not False for u in users),
             'no_learners': sum(row['no_learners'] for row in snapshot['activities'])}
+
+
+async def published_count(plans, start, end, known=(), *, request=get):
+    """Count creation-week publications, excluding explicit empty trainings."""
+    indexed = {r['activity']['id']:r for r in known}
+    selected = {p['id']:p for p in plans if start <= created_at(p) < end}
+    gate = asyncio.Semaphore(3)
+    async def valid(p):
+        row = indexed.get(p['id'])
+        if row:
+            return not row.get('no_learners') and not row.get('history_unavailable')
+        async with gate:
+            try:
+                await request(f'/training/backend/v1/plan/{p["id"]}/statistics',dict(page=1,size=1,filed=0,completion=0,courseFiled=0))
+                return True
+            except (TrainingNoLearners, TrainingNoCourses):
+                return False
+    return sum(await asyncio.gather(*(valid(p) for p in selected.values())))

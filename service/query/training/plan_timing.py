@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import re
 
 from .client import get, TrainingError
-from .summary import TZ, created_at, release_label
+from .summary import TZ, created_at, release_label, reporting_week, started_at
 
 
 def normalized(text):
@@ -62,15 +62,12 @@ async def fetch_plans(category, years, *, request=get):
 
 def audit(snapshot, annual):
     start, end = datetime.fromisoformat(snapshot['start']), datetime.fromisoformat(snapshot['end_exclusive'])
-    # Publication audit deliberately ignores training end dates; other report sections keep their own cohort.
-    candidates = {r['activity']['id']: r for key in ('activities', 'out_of_period_activities')
-                  for r in snapshot.get(key, [])}
-    first = [r['activity'] for r in candidates.values()
-             if release_label(r['activity']['name']) == '首考' and start <= created_at(r['activity']) < end]
+    candidates = {r['activity']['id']: r for r in reporting_week(snapshot)['activities']}
+    first = [r['activity'] for r in candidates.values() if release_label(r['activity']['name']) == '首考']
     output = []
-    for p in sorted(first, key=lambda p: (p['createdAt'], p['id'])):
-        week = monday(created_at(p))
-        item = dict(activity_id=p['id'], training_name=p['name'], published_at=p['createdAt'],
+    for p in sorted(first, key=lambda p: (p['startTime'], p['id'])):
+        week = monday(started_at(p))
+        item = dict(activity_id=p['id'], training_name=p['name'], published_at=p['startTime'], created_at=p.get('createdAt'),
                     published_week=label(week), creator=p.get('createUserName') or '未提供', project='', plan_ids=[], planned_weeks=[], status='待确认', reason='')
         plans = annual.get('items', [])
         matches = [r for r in plans if normalized(r.get('projectName')) and
@@ -110,6 +107,9 @@ def audit(snapshot, annual):
         key = (row['project'] or '培训类待确认', row['published_week'], tuple(row['planned_weeks']), row['status'])
         g = groups.setdefault(key, dict(project=key[0], published_week=key[1], planned_weeks=list(key[2]), status=key[3], count=0))
         g['count'] += 1
+    for item in output:
+        if item['status'] == '不符合':
+            item['reason'] = mismatch_reason(item)
     return {'scope': '仅核对首考培训发布周，不检查对象覆盖、培训结束、漏发或补考',
             'total': len(output), 'matched': counts['符合'], 'mismatched': counts['不符合'], 'unconfirmed': counts['待确认'],
             'details': output, 'groups': list(groups.values()), 'annual_fetched_at': annual.get('fetched_at')}
@@ -125,3 +125,25 @@ def conclusion(timing):
                 '发布周符合上周的培训计划。')
     return (f"上周发布的 {total} 项首考培训活动中，{timing['matched']} 项发布周符合上周的培训计划，"
             f"{timing['mismatched']} 项不符合，{timing['unconfirmed']} 项待确认。")
+
+
+def mismatch_reason(item):
+    def week(value):
+        year, number = value.split('-W')
+        return f'{year}年第{int(number)}周'
+    planned = '、'.join(week(v) for v in item['planned_weeks'])
+    return (f"按照年度计划应在{planned}发布；实际开始于{item['published_at']}（{week(item['published_week'])}）发布，未按照计划时间发布。")
+
+
+def report_timing(snapshot, timing):
+    """Also constrain stored audits to the report's current activity IDs."""
+    ids = {r['activity']['id'] for r in reporting_week(snapshot)['activities']}
+    details = [r for r in timing.get('details', []) if r['activity_id'] in ids]
+    counts = Counter(r['status'] for r in details)
+    groups = {}
+    for row in details:
+        key = (row['project'] or '培训类待确认',row['published_week'],tuple(row['planned_weeks']),row['status'])
+        group = groups.setdefault(key,dict(project=key[0],published_week=key[1],planned_weeks=list(key[2]),status=key[3],count=0))
+        group['count'] += 1
+    return {**timing, 'groups':list(groups.values()), 'details':details, 'total':len(details),
+            'matched':counts['符合'], 'mismatched':counts['不符合'], 'unconfirmed':counts['待确认']}

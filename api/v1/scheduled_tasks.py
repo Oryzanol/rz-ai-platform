@@ -248,6 +248,14 @@ async def _preset_run_or_404(run_id: str):
   return run, task
 
 
+@router.get('/presets/runs/{run_id}/metadata')
+@require_permission('ai:agent')
+async def get_preset_run_metadata(run_id: str, request: Request):
+  run, _task = await _preset_run_or_404(run_id)
+  return {'ok': True, 'data': {'artifact_urls': run.artifact_urls,
+          'report_navigation': run.report_navigation, 'status': run.status, 'error': run.error}}
+
+
 @router.get('/presets/runs/{run_id}/messages')
 @require_permission('ai:agent')
 async def get_preset_run_messages(run_id: str, request: Request):
@@ -268,7 +276,8 @@ async def download_preset_artifact(run_id: str, filename: str, request: Request)
   path = tasks_repo.resolve_artifact_path(run, filename)
   if path is None:
     raise HTTPException(404, '产物不存在')
-  return FileResponse(path, filename=_download_name(task, filename, path))
+  return FileResponse(path, filename=_download_name(task, filename, path),
+                      headers={'Cache-Control': 'no-store, max-age=0'})
 
 
 # ==================== 告警不合规检查（系统预设 · 共享只读）====================

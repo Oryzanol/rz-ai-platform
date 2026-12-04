@@ -111,6 +111,8 @@ def analyze(snapshot):
     overview = finish(overview)
     exception_groups = {}
     for item in pending:
+        if item['phase'] != '已到期':
+            continue
         key = (item['dept'], item['activity_id'])
         group = exception_groups.setdefault(key, {k: item[k] for k in ('dept', 'activity', 'creator', 'start', 'end')})
         group.setdefault('unwatched', {})

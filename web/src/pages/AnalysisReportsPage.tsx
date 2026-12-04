@@ -9,7 +9,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
-  listReportPresets, fetchPresetArtifactBlob,
+  listReportPresets, fetchPresetArtifactBlob, refreshPresetRun,
   type ReportPreset, type PresetRun,
 } from '@/api/scheduledTasks';
 
@@ -98,7 +98,6 @@ export default function AnalysisReportsPage() {
     run: PresetRun; blobUrl: string; loading: boolean; error: string;
   } | null>(null);
   const blobRef = useRef<string>('');
-  const [pdfPage, setPdfPage] = useState(1);
   // 翻页后把列表滚回顶部（列表卡是内部滚动区，页脚固定不动）
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -153,14 +152,15 @@ export default function AnalysisReportsPage() {
   /** 打开某一期：拉产物 Blob → 内嵌预览（iframe 带不了 Bearer 头，必须先在 JS 里取）。 */
   const openRun = async (r: PresetRun) => {
     releaseBlob();
-    setPdfPage(1);
-    const first = r.artifact_urls?.[0];
-    setDetail({
-      run: r, blobUrl: '', loading: !!first,
-      error: r.status === 'failed' ? (r.error || '生成失败') : '',
-    });
-    if (!first) return;
+    setDetail({ run: r, blobUrl: '', loading: true, error: '' });
     try {
+      const latest = await refreshPresetRun(r);
+      setDetail((cur) => cur ? { ...cur, run: latest } : cur);
+      const first = latest.artifact_urls?.[0];
+      if (!first) {
+        setDetail((cur) => cur ? { ...cur, loading: false, error: latest.error || '' } : cur);
+        return;
+      }
       const seg = first.split('/').pop() || '';
       const blob = await fetchPresetArtifactBlob(r.run_id, seg);
       const url = URL.createObjectURL(blob);
@@ -203,6 +203,9 @@ export default function AnalysisReportsPage() {
           <Button size="sm" variant="ghost" onClick={closeRun}>
             <ArrowLeft className="size-4" /> 返回目录
           </Button>
+          <Button size="sm" variant="outline" disabled={detail.loading} onClick={() => void openRun(detail.run)}>
+            <RefreshCw className="size-4" /> 刷新报告
+          </Button>
           {detail.run.artifact_urls?.some((u) => u.endsWith('/training-source.json')) && (
             <Button size="sm" variant="outline" onClick={() => void downloadSource(detail.run)}>
               下载原始数据
@@ -222,22 +225,7 @@ export default function AnalysisReportsPage() {
             </div>
           ) : detail.blobUrl ? (
             <div className="flex min-h-0 flex-1">
-              {!!detail.run.report_navigation?.length && (
-                <aside className="w-44 shrink-0 overflow-y-auto border-r border-border bg-background p-3 sm:w-56">
-                  <p className="mb-3 px-2 text-sm font-semibold">报告目录</p>
-                  <nav aria-label="报告章节目录" className="space-y-1">
-                    {detail.run.report_navigation.map((item) => (
-                      <button key={item.anchor} type="button"
-                        onClick={() => setPdfPage(item.page)}
-                        className={cn('w-full rounded-md px-2 py-2 text-left text-sm leading-relaxed transition-colors hover:bg-secondary',
-                          item.level > 0 && 'pl-5 text-xs', pdfPage === item.page && 'bg-secondary text-primary')}>
-                        {item.title}
-                      </button>
-                    ))}
-                  </nav>
-                </aside>
-              )}
-              <iframe key={pdfPage} title="报告预览" src={`${detail.blobUrl}#page=${pdfPage}`}
+              <iframe title="报告预览" src={detail.blobUrl}
                 className="h-full min-w-0 flex-1 border-0 bg-white" />
             </div>
           ) : (

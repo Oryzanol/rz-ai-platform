@@ -66,7 +66,7 @@ async def run_training_task(task, *, now: datetime | None = None, snapshot: dict
         park = bool(settings.TRAINING_DEPARTMENTS_FILE)
         if park:
             from service.query.training.park import collect_park
-            snapshot = snapshot or await collect_park(settings.TRAINING_DEPARTMENTS_FILE, start, end, scope_id=settings.TRAINING_SCOPE_ID)
+            snapshot = snapshot or await collect_park(settings.TRAINING_DEPARTMENTS_FILE, start, end, scope_id=settings.TRAINING_SCOPE_ID, include_previous=True)
         else:
             plans = await list_plans(settings.TRAINING_CATEGORY_ID)
             snapshot = snapshot or await collect(settings.TRAINING_CATEGORY_ID, start, end, plans=plans)
@@ -92,7 +92,15 @@ async def run_training_task(task, *, now: datetime | None = None, snapshot: dict
             except TrainingError as e:
                 snapshot['annual_plan'] = {'items': [], 'error': str(e)}
             snapshot['publication_timing'] = audit(snapshot, snapshot['annual_plan'])
-        snapshot['report_version'] = 'training-analysis-v9'
+        if not park:
+            from service.query.training.comparison import previous_week
+            snapshot['previous_week'] = await previous_week(snapshot, [{'scope': {'category_id':settings.TRAINING_CATEGORY_ID}, 'plans':plans}])
+        from service.query.training.plan_timing import report_timing
+        snapshot['publication_timing'] = report_timing(snapshot, snapshot['publication_timing'])
+        if not park:
+            from service.query.training.summary import published_count
+            snapshot['published_count'] = await published_count(plans,start,end,[*snapshot['activities'],*snapshot.get('excluded_activities',[])])
+        snapshot['report_version'] = 'training-analysis-v14'
         from service.query.training.analysis_render import render_pdf
         temporary_pdf = folder / (filename + '.tmp')
         navigation = await asyncio.to_thread(render_pdf, snapshot, temporary_pdf, settings.RZ_CJK_FONT, settings.TRAINING_SCOPE_LABEL)

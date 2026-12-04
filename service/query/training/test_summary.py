@@ -14,9 +14,9 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             window(datetime(2026, 11, 30))
 
-    async def test_full_scan_created_at_boundaries_and_all_people(self):
+    async def test_full_scan_start_time_boundaries_and_all_people(self):
         a, b = window(datetime(2026, 11, 30, tzinfo=TZ))
-        plans = [{'id': str(i), 'name': '培训', 'createdAt': value, 'startTime': '2026-11-23 00:00:00', 'endTime': '2026-11-29 23:59:59'}
+        plans = [{'id': str(i), 'name': '培训', 'createdAt': value, 'startTime': value, 'endTime': '2026-12-06 23:59:59'}
                  for i, value in enumerate(['2026-11-23 00:00:00', '2026-11-29 23:59:59',
                                            '2026-11-30 00:00:00', '2026-11-22 23:59:59'])]
         calls = []
@@ -73,7 +73,7 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TrainingError):
             await collect('category', a, b, request=request)
 
-    def test_week_rejects_future_end_and_outside_start_and_is_idempotent(self):
+    def test_week_includes_future_end_but_rejects_outside_start_and_is_idempotent(self):
         start, end = window(datetime(2026, 11, 30, tzinfo=TZ))
         def row(pid, began, ended):
             return dict(activity={'id': pid, 'createdAt': '2026-11-23 10:00:00', 'startTime': began, 'endTime': ended}, users=[], no_learners=False)
@@ -83,9 +83,17 @@ class SummaryTests(unittest.IsolatedAsyncioTestCase):
             row('boundary', '2026-11-23 00:00:00', '2026-11-30 00:00:00'),
             row('old', '2026-11-22 00:00:00', '2026-11-29 00:00:00')]}
         filtered = reporting_week(data)
-        self.assertEqual([r['activity']['id'] for r in filtered['activities']], ['ok'])
-        self.assertEqual(len(filtered['out_of_period_activities']), 3)
+        self.assertEqual([r['activity']['id'] for r in filtered['activities']], ['ok', 'future', 'boundary'])
+        self.assertEqual(len(filtered['out_of_period_activities']), 1)
         self.assertEqual(reporting_week(filtered), filtered)
+
+    def test_early_creation_and_future_end_do_not_exclude_start_week(self):
+        start,end=window(datetime(2026,11,30,tzinfo=TZ))
+        row={'activity':{'id':'early','createdAt':'2026-11-12 10:00:00','startTime':'2026-11-23 00:00:00','endTime':'2026-12-06 23:59:59'},'users':[],'no_learners':False}
+        s=reporting_week({'start':start.isoformat(),'end_exclusive':end.isoformat(),'activities':[],'out_of_period_activities':[row]})
+        self.assertEqual([r['activity']['id'] for r in s['activities']],['early'])
+        self.assertEqual(s['out_of_period_activities'],[])
+        self.assertEqual(s['selection_field'],'startTime')
 
     def test_report_metadata_keeps_other_families_unchanged(self):
         from service.scheduled_task import report_templates as t
