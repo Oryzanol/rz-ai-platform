@@ -15,7 +15,9 @@ DeerFlow 一致：在独立线程里新建普通 asyncio loop 并替换 SDK 模�
 """
 
 import asyncio
+import inspect
 import logging
+import re
 import ssl
 import threading
 import time
@@ -232,6 +234,74 @@ async def _leader_loop() -> None:
     await asyncio.sleep(interval)
 
 
+def _patch_ws_card_frames(ws_mod) -> None:
+  """修补 lark-oapi WS 客户端：让 `MessageType.CARD` 帧走事件分发并回写响应。
+
+  1.7.3 的 `Client._handle_data_frame` 对 CARD 帧直接 `return`（丢弃），
+  卡片按钮回调（card.action.trigger）永远到不了 `channel._on_card_action`，
+  飞书侧表现为「点了没反应」。这里按源码特征判定后，替换成等价实现，
+  只把分支改成「EVENT 和 CARD 都走 `_do_without_validation`」。
+  新版 SDK 已自行处理 CARD 时（源码里没有丢弃分支）跳过。
+  """
+  client_cls = getattr(ws_mod, 'Client', None)
+  method = getattr(client_cls, '_handle_data_frame', None)
+  if client_cls is None or method is None or getattr(client_cls, '_rz_card_patched', False):
+    return
+  try:
+    params = list(inspect.signature(method).parameters)
+  except (TypeError, ValueError):
+    params = []
+  if params != ['self', 'frame']:
+    logger.warning('[Feishu] 不认识的 lark-oapi _handle_data_frame 签名(%s)，跳过卡片回调修补', params)
+    return
+  try:
+    src = inspect.getsource(method)
+  except (OSError, TypeError):
+    src = ''
+  if src and not re.search(r'MessageType\.CARD[^\n]*\n\s*return\b', src):
+    return                          # 新版已处理 CARD 帧
+
+  async def _handle_data_frame(self, frame):
+    hs = frame.headers
+    msg_id = ws_mod._get_by_key(hs, ws_mod.HEADER_MESSAGE_ID)
+    sum_ = ws_mod._get_by_key(hs, ws_mod.HEADER_SUM)
+    seq = ws_mod._get_by_key(hs, ws_mod.HEADER_SEQ)
+    type_ = ws_mod._get_by_key(hs, ws_mod.HEADER_TYPE)
+
+    pl = frame.payload
+    if int(sum_) > 1:               # 合包
+      pl = self._combine(msg_id, int(sum_), int(seq), pl)
+      if pl is None:
+        return
+
+    message_type = ws_mod.MessageType(type_)
+    resp = ws_mod.Response(code=ws_mod.http.HTTPStatus.OK)
+    try:
+      start = int(round(ws_mod.time.time() * 1000))
+      if message_type in (ws_mod.MessageType.EVENT, ws_mod.MessageType.CARD):
+        result = self._event_handler._do_without_validation(pl)
+      else:
+        return
+      end = int(round(ws_mod.time.time() * 1000))
+      header = hs.add()
+      header.key = ws_mod.HEADER_BIZ_RT
+      header.value = str(end - start)
+      if result is not None:
+        resp.data = ws_mod.base64.b64encode(
+          ws_mod.JSON.marshal(result).encode(ws_mod.UTF_8))
+    except Exception as e:
+      logger.error('[Feishu] WS 处理帧失败 type=%s id=%s: %s',
+                   message_type.value, msg_id, e)
+      resp = ws_mod.Response(code=ws_mod.http.HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    frame.payload = ws_mod.JSON.marshal(resp).encode(ws_mod.UTF_8)
+    await self._write_message(frame.SerializeToString())
+
+  client_cls._handle_data_frame = _handle_data_frame
+  client_cls._rz_card_patched = True
+  logger.info('[Feishu] 已修补 lark-oapi WS 卡片回调（CARD 帧）')
+
+
 def _run_ws(event_handler_factory) -> None:
   global _ws_client, _ws_loop
   loop = asyncio.new_event_loop()
@@ -243,6 +313,8 @@ def _run_ws(event_handler_factory) -> None:
 
     # 替换 SDK 模块级 loop，规避主线程 uvloop 冲突
     _ws_client_mod.loop = loop
+    # 1.7.3 丢弃 CARD 帧 → 卡片按钮回调静默失效，原地修补成走事件分发
+    _patch_ws_card_frames(_ws_client_mod)
 
     # python.org 版 Python 在 macOS 上自带 cert.pem 缺失，websockets 默认 SSL 上下文
     # 无信任锚，连 wss://open.feishu.cn 报 self-signed certificate in certificate chain。

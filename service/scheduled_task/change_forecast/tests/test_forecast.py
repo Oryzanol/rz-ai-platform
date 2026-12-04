@@ -235,6 +235,39 @@ def test_filter_window():
   assert_equal(dcs[0]['items'][0]['ticketNo'], 'X1')
 
 
+def test_dc_natural_order():
+  """数据中心按自然序 A1<A2<A10<A18，不被单量降序打乱。"""
+  payload = {
+    'date': '2026-11-26', 'start_date': '2026-11-26', 'end_date': '2026-12-02',
+    'label': '2026-11-26 ~ 2026-12-02', 'days': 7, 'generated_at': 'g',
+    'total': 4, 'truncated': False,
+    'parks': [
+      {'park': '廊坊园区', 'total': 4, 'dcs': [
+        {'dc': 'A18', 'total': 3, 'items': [
+          {'ticketNo': 'X1', 'scheduledStart': '2026-11-27 09:00', 'scheduledEnd': '2026-11-27 12:00'},
+          {'ticketNo': 'X2', 'scheduledStart': '2026-11-27 13:00', 'scheduledEnd': '2026-11-27 15:00'},
+          {'ticketNo': 'X3', 'scheduledStart': '2026-11-27 16:00', 'scheduledEnd': '2026-11-27 18:00'},
+        ]},
+        {'dc': 'A2', 'total': 1, 'items': [
+          {'ticketNo': 'X4', 'scheduledStart': '2026-11-27 09:00', 'scheduledEnd': '2026-11-27 12:00'},
+        ]},
+        {'dc': 'A10', 'total': 2, 'items': [
+          {'ticketNo': 'X5', 'scheduledStart': '2026-11-27 09:00', 'scheduledEnd': '2026-11-27 12:00'},
+          {'ticketNo': 'X6', 'scheduledStart': '2026-11-27 13:00', 'scheduledEnd': '2026-11-27 15:00'},
+        ]},
+        {'dc': 'A1', 'total': 1, 'items': [
+          {'ticketNo': 'X7', 'scheduledStart': '2026-11-27 09:00', 'scheduledEnd': '2026-11-27 12:00'},
+        ]},
+      ]},
+    ],
+  }
+  tomorrow = service.tomorrow_window(now=datetime(2026, 11, 26, 14, 0, tzinfo=_TZ))
+  sub = service.filter_window(payload, tomorrow)
+  dcs = sub['parks'][0]['dcs']
+  assert_equal([d['dc'] for d in dcs], ['A1', 'A2', 'A10', 'A18'],
+               '数据中心按自然序而非单量/字典序')
+
+
 def test_render():
   block = {
     'park': '廊坊园区', 'total': 1,
@@ -267,6 +300,7 @@ def main():
   test_collect_park_degrade()
   test_collect_empty()
   test_filter_window()
+  test_dc_natural_order()
   test_render()
   print('变更预报自检通过')
 

@@ -27,7 +27,8 @@ th {
 }
 td {
   font-size: 11px; padding: 7px 9px; border-bottom: 1px solid #eef3fa;
-  vertical-align: top; word-break: break-word; text-align: center;
+  vertical-align: top; overflow-wrap: anywhere; word-break: break-word;
+  text-align: center;
 }
 div.empty { color: #6b7a8d; font-size: 13px; padding: 18px 0; }
 """

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,15 @@ _LOOKBACK_DAYS = 7                          # 粗筛起点往前多留，防时�
 _MAX_ROWS = 20000
 _STAGE_LABEL = STAGE.get('change', {})
 _CHANGE_TYPE_LABEL = {1: '计划型变更', 2: '非计划型变更', 3: '紧急变更'}
+_DC_NUM = re.compile(r'(\d+)')
+
+
+def _dc_key(name: str):
+  """数据中心自然序：A1 < A2 < A10 < A18（数字段按数值比较，不按字符串）。"""
+  parts = []
+  for seg in _DC_NUM.split(str(name)):
+    parts.append((0, int(seg)) if seg.isdigit() else (1, seg))
+  return parts
 
 
 def _days(days: int | None) -> int:
@@ -201,7 +211,7 @@ async def collect(now: datetime | None = None, days: int | None = None) -> dict:
                for dc, items in dcs.items()]
     for block in dc_list:
       block['items'].sort(key=lambda it: it['scheduledStart'] or '9999')
-    dc_list.sort(key=lambda d: (-d['total'], d['dc']))
+    dc_list.sort(key=lambda d: _dc_key(d['dc']))
     park_total = sum(d['total'] for d in dc_list)
     parks.append({'park': park, 'total': park_total, 'dcs': dc_list})
     total += park_total
@@ -243,7 +253,7 @@ def filter_window(payload: dict, window: dict) -> dict:
                       'total': len(items), 'items': items})
     if not dc_list:
       continue
-    dc_list.sort(key=lambda d: (-d['total'], d['dc']))
+    dc_list.sort(key=lambda d: _dc_key(d['dc']))
     park_total = sum(d['total'] for d in dc_list)
     parks.append({'park': park_block.get('park', '未标注'),
                   'total': park_total, 'dcs': dc_list})

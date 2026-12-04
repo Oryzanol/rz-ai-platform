@@ -86,22 +86,24 @@ function buildDays(start: string, end: string): string[] {
 
 /** 一个筛选下拉（带「全部」）。 */
 function FilterSelect({
-  label, value, options, onChange,
+  label, value, options, onChange, disabled = false,
 }: {
   label: string;
   value: string;
   options: string[];
   onChange: (v: string) => void;
+  disabled?: boolean;
 }) {
   const active = value !== '';
   return (
-    <label className="flex items-center gap-1.5 text-sm">
+    <label className={cn('flex items-center gap-1.5 text-sm', disabled && 'opacity-60')}>
       <span className={cn('whitespace-nowrap', active ? 'text-foreground' : 'text-muted-foreground')}>
         {label}
       </span>
       <Select
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
         className={cn(
           'h-8 min-w-[6.5rem]',
           active && 'border-primary/50 bg-primary/5 font-medium text-primary',
@@ -212,14 +214,15 @@ export default function ChangeForecastPage() {
     [rows, selectedDay],
   );
 
-  const parkOptions = useMemo(() => distinct(dayRows.map((r) => r.park)), [dayRows]);
+  // 下拉选项固定取整个窗口（不随所选日变化）；数据中心仅在选了园区后才列该园区
+  const parkOptions = useMemo(() => distinct(rows.map((r) => r.park)), [rows]);
   const dcOptions = useMemo(
-    () => distinct(dayRows.filter((r) => !fPark || r.park === fPark).map((r) => r.dc)),
-    [dayRows, fPark],
+    () => (fPark ? distinct(rows.filter((r) => r.park === fPark).map((r) => r.dc)) : []),
+    [rows, fPark],
   );
-  const stageOptions = useMemo(() => distinct(dayRows.map((r) => r.stage)), [dayRows]);
-  const specialtyOptions = useMemo(() => distinct(dayRows.map((r) => r.specialty)), [dayRows]);
-  const typeOptions = useMemo(() => distinct(dayRows.map((r) => r.modifyType)), [dayRows]);
+  const stageOptions = useMemo(() => distinct(rows.map((r) => r.stage)), [rows]);
+  const specialtyOptions = useMemo(() => distinct(rows.map((r) => r.specialty)), [rows]);
+  const typeOptions = useMemo(() => distinct(rows.map((r) => r.modifyType)), [rows]);
 
   const filtered = useMemo(
     () => dayRows.filter((r) =>
@@ -237,9 +240,10 @@ export default function ChangeForecastPage() {
 
   const onParkChange = (v: string) => {
     setFPark(v);
-    if (v && fDc) {
-      const stillValid = dayRows.some((r) => r.park === v && r.dc === fDc);
-      if (!stillValid) setFDc('');
+    if (!v) {
+      setFDc('');                       // 园区选「全部」→ 数据中心无可选，清空
+    } else if (fDc && !rows.some((r) => r.park === v && r.dc === fDc)) {
+      setFDc('');                       // 切换园区后原数据中心不属于该园区 → 清空
     }
   };
 
@@ -350,7 +354,13 @@ export default function ChangeForecastPage() {
                 <SlidersHorizontal className="size-4" /> 筛选
               </span>
               <FilterSelect label="园区" value={fPark} options={parkOptions} onChange={onParkChange} />
-              <FilterSelect label="数据中心" value={fDc} options={dcOptions} onChange={setFDc} />
+              <FilterSelect
+                label="数据中心"
+                value={fDc}
+                options={dcOptions}
+                onChange={setFDc}
+                disabled={!fPark}
+              />
               <FilterSelect label="阶段" value={fStage} options={stageOptions} onChange={setFStage} />
               <FilterSelect label="专业" value={fSpecialty} options={specialtyOptions} onChange={setFSpecialty} />
               <FilterSelect label="变更类型" value={fType} options={typeOptions} onChange={setFType} />

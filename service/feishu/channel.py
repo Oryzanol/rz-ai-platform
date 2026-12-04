@@ -8,6 +8,8 @@ import json
 import logging
 import re
 
+from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
+
 from config.settings import settings
 from service.feishu.client import note_event, submit_async
 
@@ -24,6 +26,7 @@ def build_event_handler(lark):
     )
     .register_p2_im_message_receive_v1(_on_message)
     .register_p2_im_message_recalled_v1(_on_recall)
+    .register_p2_card_action_trigger(_on_card_action)
     .build()
   )
 
@@ -114,6 +117,63 @@ def _on_recall(event) -> None:
       realtime.on_recall_event(chat_id, getattr(body, 'message_id', '') or '')
   except Exception:
     logger.exception('[Feishu] 撤回事件处理失败（不影响对话）')
+
+
+def _on_card_action(event):
+  """卡片按钮回传：变更超时提醒的「确认」——原因选填，记 ack 并另发确认通知。
+
+  原因留空也照常提交（确认通知里记「（未填写）」）；`submit_async` 回主 loop 记录与发送，
+  同步返回空响应（不弹提示）。见 `service.scheduled_task.change_notice.reminder.record_confirm`。
+  """
+  try:
+    note_event()
+    data = getattr(event, 'event', None)
+    operator = getattr(getattr(data, 'operator', None), 'open_id', '') or ''
+    action = getattr(data, 'action', None)
+    value = getattr(action, 'value', None) or {}
+    form_value = getattr(action, 'form_value', None) or {}
+    ctx = getattr(data, 'context', None)
+    logger.info(
+      '[Feishu] 卡片按钮回传 operator=%s value=%s message_id=%s',
+      operator, value, getattr(ctx, 'open_message_id', '') or '',
+    )
+    if not isinstance(value, dict):
+      return P2CardActionTriggerResponse()
+
+    act = value.get('action')
+    rid = str(value.get('reminder_id') or '')
+
+    if act == 'confirm' and rid:
+      from service.scheduled_task.change_notice import reminder
+
+      reason = str((form_value or {}).get('overdue_reason') or '').strip()
+      # 已结束/已确认的提醒当场给明确反馈，否则 record_confirm 会静默返回（用户看到「没反应」）
+      state = reminder.peek_state_sync(rid)
+      if state and state.get('resolved_at'):
+        return P2CardActionTriggerResponse({'toast': {
+          'type': 'info',
+          'content': f"该变更{state.get('resolved_reason') or '已完成'}，提醒已自动结束",
+        }})
+      if state and state.get('acked_at'):
+        # 已确认过：把原卡片也刷成已确认态（显示此前记录的原因与确认时间）
+        return P2CardActionTriggerResponse({
+          'toast': {'type': 'info', 'content': '该提醒已确认过'},
+          'card': {'type': 'raw', 'data': reminder.build_confirmed_card(
+            state, state.get('overdue_reason') or reason, note='此前已确认',
+            at=reminder._parse_iso(state.get('acked_at')))},
+        })
+      submit_async(reminder.record_confirm(rid, operator, reason))
+      # 原地替换成「已确认」卡片（否则用户只看到一闪而过的 toast，卡片毫无变化）
+      return P2CardActionTriggerResponse({
+        'toast': {
+          'type': 'success',
+          'content': '已收到，正在确认' if state else '已收到',
+        },
+        'card': {'type': 'raw', 'data': reminder.build_confirmed_card(state, reason)},
+      })
+  except Exception:
+    logger.exception('[Feishu] 卡片按钮回传处理失败')
+  return P2CardActionTriggerResponse()
 
 
 def _is_bot_mentioned(message) -> bool:

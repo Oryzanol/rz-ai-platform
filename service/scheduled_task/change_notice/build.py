@@ -70,9 +70,22 @@ def _pair_bucket(notices: list[dict]) -> list[dict]:
 
   开始/取消：同窗口并入已有事件（重发去重），否则新建。
   完成：先配同窗口；配不上并入最近一条未完成事件；都没有则自己成条。
+  更正：以「更正：」开头的开始通知顶替最近的未完成事件（错发日期/内容后重发）。
   """
   groups: list[dict] = []
   for ev in sorted(notices, key=lambda e: e.get('msg_time', 0)):
+    if ev.get('is_correction') and ev.get('status') == '进行中':
+      # 「更正：」开始通知顶替上一条尚未完成的开始（错发日期/内容后重发，如佛山 A3-M1）。
+      # 只顶最近的未完成组；已完成的轮次不动（A18 多窗彼此独立、无「更正」前缀）。
+      superseded = False
+      for idx in range(len(groups) - 1, -1, -1):
+        if not any(n.get('status') == '已完成' for n in groups[idx]['notices']):
+          groups.pop(idx)
+          superseded = True
+          break
+      if superseded:
+        groups.append({'anchor': _anchor(ev), 'notices': [ev]})
+        continue
     anchor = _anchor(ev)
     target = next((g for g in groups if g['anchor'] == anchor), None)
     if target is None and ev.get('status') == '已完成':

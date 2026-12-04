@@ -120,7 +120,7 @@ async def _ingest_one(*, chat_id: str, message_id: str, create_s: int | None,
   """一条 WS 消息 → 一行入库；只有 sos/first 触发去抖匹配。
 
   日常运维群按群身份路由到 `dcim_change_reports`（应急园区映射命中时仍按应急处理）；
-  机器人（`sender_type=app`）发在日常群的消息**不入库**，应急群不受影响。
+  机器人（`sender_type=app`）发在日常群的变更通知**也入库**（2026-12-02 口径）。
   """
   if not message_id or create_s is None:
     return
@@ -132,16 +132,15 @@ async def _ingest_one(*, chat_id: str, message_id: str, create_s: int | None,
   # 园区（= cluster）：匹配与统计都按它分组，映射取自 INCIDENT_FEISHU_PARK_CHATS
   park = await _cluster_of(chat_id)
   is_change = not park and feishu.is_change_chat(chat_id)
-  if is_change and is_bot_sender(sender_type, open_id, app_id):
-    logger.info('[ChangeNotice] 跳过机器人消息 chat=%s msg=%s', chat_id, message_id)
-    return
+  # 机器人也入库（人+机器人发的变更通知都统计）；发送方按身份记录，姓名仍走通讯录
+  bot = is_bot_sender(sender_type, open_id, app_id)
   row = feishu.build_report_row(
     chat_id=chat_id,
     message_id=message_id,
     create_s=create_s,
     sender=await _sender_name(open_id),
-    sender_id=open_id,
-    sender_id_type='open_id' if open_id else '',
+    sender_id=(app_id or open_id) if bot else open_id,
+    sender_id_type='app_id' if bot else ('open_id' if open_id else ''),
     msg_type=msg_type,
     text=text,
     raw_body=content,

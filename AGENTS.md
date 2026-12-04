@@ -401,15 +401,16 @@ LLM 需要做全量/统计/聚合/报告时，数据先物化到沙箱（原始�
   对话工具 `tools/change_notice_tools.py::change_notice_report`，定时预设 `change_notice__all__daily`
   （cron 读 `CHANGE_NOTICE_CRON`，默认 `10 18 * * *`，统计当天 00:00 ~ 运行时刻）。数据源是 6 个园区「日常运维工作」群
   的每日变更通知（**独立表 PG `dcim_change_reports`**，与应急通报表 `dcim_incident_reports`
-  物理分开；入口按群身份路由，变更群消息不参与告警匹配、不进事件统计）：**只统计人发的**
-  （`sender_id_type=='open_id'`，机器人卡片 `app_id` 不看），园区↔群映射放独立的
+  物理分开；入口按群身份路由，变更群消息不参与告警匹配、不进事件统计）：**机器人和人发的都统计**
+  （2026-12-02 口径；WS 实时、回补、读侧三层都不再按发送方过滤），园区↔群映射放独立的
   `CHANGE_NOTICE_FEISHU_PARK_CHATS`（**不能并进 `INCIDENT_FEISHU_PARK_CHATS`**）。
   `incident_stats/feishu.py` 的 `classify(text, chat_id)` **先按群身份**判：日常群只产出
   `change`/`other`、**绝不产出 `sos`/`first`**；事件表与告警匹配只取 `kind IN ('sos','first')`。
-  实测四种报文形态，**纳入三种**（`parse._ENABLED_FORMATS`）：廊坊竖线 `标签：值`（lf）、
+  实测六种报文形态，**全部纳入**（`parse._ENABLED_FORMATS`）：廊坊竖线 `标签：值`（lf）、
   佛山/重庆 `【变更开始-<标题>】`+`【变更单号】`（bracket）与平湖 `维护通告`+编号列表（ph，无工单号）；
   ph 的「位置」是楼宇字母，按 `parse._DC_ALIASES` 映射数据中心（**Y楼→A1、Z楼→A2、W/W楼→M3M4**）。
-  惠州 `【维修变更开始/完成】`（无计划时间）不算正常变更、直接丢弃（解析代码保留可回退）。
+  惠州 `【维修变更开始/结束】`（repair）与 `【<地点>】-变更(开始|结束)通知`（part，园区代号从头部地点取）已纳入；
+  机器人交互卡片 `-变更通知-变更进展(开始|结束)`（card）也靠放开发送方纳入，格式层零改动。
   ph 与 lf **不是重复、不做跨格式去重**（用户口径），同事件双发时各自成行。
   自然日口径（按消息 `create_time` 归属），配对键 `(园区,工单号)`；无工单号回退
   `(园区,数据中心,标题,日期)`（ph 路径）。**一个工单可对应多次变更**（2026-11-24 A18 实测），

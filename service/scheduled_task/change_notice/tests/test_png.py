@@ -1,5 +1,5 @@
 """变更统计图片 HTML 自检（纯 assert、不调 WeasyPrint）：园区色带 colspan、
-数据中心 rowspan、分组 9 列明细、计划时间回落实际、按值底色、空态文案。"""
+数据中心 rowspan、分组 10 列明细、固定列宽 + 表头重复、计划时间回落实际、按值底色、空态文案。"""
 
 from service.scheduled_task.change_notice import png, xlsx
 
@@ -20,12 +20,19 @@ def _rows() -> list[dict]:
 
 def test_basic():
   html = png.build_html(_rows(), title='变更统计明细', period='2026-11-27')
-  # 园区色带整行合并 10 列（数据中心 + 9 明细列）
-  assert 'colspan="10"' in html, '园区色带应横跨 10 列'
+  # 园区色带整行合并 11 列（数据中心 + 10 明细列）
+  assert 'colspan="11"' in html, '园区色带应横跨 11 列'
   assert '廊坊园区（共 3 条）' in html, '园区色带文案'
   # 数据中心 A1 两条 → rowspan=2
   assert 'rowspan="2"' in html, 'A1 应纵向合并两行'
-  # 9 列明细头
+  # 固定列宽 + 表头重复结构（防「超长维护事项顶乱整表」回归）
+  assert '<colgroup>' in html, '应有 colgroup 固定列宽'
+  assert html.count('<col ') == len(png._COL_TITLES), 'col 数应等于列数'
+  assert '<thead>' in html and '</thead>' in html, '表头应在 thead 内'
+  assert '<tbody>' in html and '</tbody>' in html, '明细应在 tbody 内'
+  assert 'table-layout: fixed' in png._EXTRA_CSS, '表格固定布局'
+  assert 'table-header-group' in png._EXTRA_CSS, '跨页重复表头'
+  # 10 列明细头
   assert all(c in html for c in xlsx._GROUP_DETAIL_COLUMNS), '应有全部明细列'
   assert '数据中心' in html
   assert '等级匹配' in html, '应有等级匹配列'

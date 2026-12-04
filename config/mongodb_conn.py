@@ -176,6 +176,11 @@ class MongoDBManager:
       [('user_id', ASCENDING), ('skill_name', ASCENDING)], unique=True
     ))
 
+    # change_reminders（变更超时提醒：一条 = 一次超时提醒，_id 为稳定指纹哈希）
+    await _safe_index('change_reminders', lambda: db.change_reminders.create_index(
+      [('resolved_at', ASCENDING), ('escalated_at', ASCENDING)]
+    ))
+
     if errors:
       import logging
       logging.getLogger(__name__).warning('部分索引创建跳过: %s', '; '.join(errors))

@@ -271,7 +271,9 @@ def _build_grouped_workbook(rows: list[dict], title: str = '',
       first = row
       row = _write_rows(ws, detail_cols, items, row, tones=True, start_col=2)
       last = row - 1
-      ws.merge_cells(start_row=first, start_column=1, end_row=last, end_column=1)
+      # 单条变更时 first==last：单格合并会被 Excel 判为「已损坏」，只跨多行才合并
+      if last > first:
+        ws.merge_cells(start_row=first, start_column=1, end_row=last, end_column=1)
       cell = ws.cell(row=first, column=1, value=dc)
       cell.font = _BODY_FONT
       cell.alignment = _CENTER

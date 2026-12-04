@@ -1,6 +1,7 @@
-"""每日变更统计自检（纯 assert、不连库）：三格式解析（lf/bracket/ph，repair 丢弃）、
-ph 楼宇映射、配对去重、类型分桶、负责人姓名归一（剥电话/负责人优先值班兜底）、
-等级匹配、页面导出 xlsx（等级匹配列 + 重点列底色）、结果缓存/快照编解码/键、抽取有界并发。"""
+"""每日变更统计自检（纯 assert、不连库）：七种报文解析（lf/bracket/plain/ph/repair/part + card）、
+只统计真人文本（跳过交互占位卡片）、ph 楼宇映射、配对去重、类型分桶、
+负责人姓名归一（剥电话/负责人优先值班兜底）、等级匹配、页面导出 xlsx（等级匹配列 + 重点列底色）、
+结果缓存/快照编解码/键、抽取有界并发。"""
 
 import json
 from datetime import datetime
@@ -50,6 +51,31 @@ _BRACKET = (
   '【进展情况】人员已准备就绪； | 【变更描述】按照客户上电工单需求，对A1数据中心-M2模组： | '
   '403机房：10-4；')
 
+# 佛山实测（2026-12-02，RZKJ-FS-A3-GPD-BG-20261119-1）：「开始」通知把日期写错成 11-4，
+# 随后以「更正：」重发正确的 12-2 窗口，最后发「结束」。错发那条若被当成独立变更，会留下
+# 计划窗口在 11-04 的「进行中」幽灵行 —— 「更正：」开头的那条应顶替它。
+_FS_CORR_START1 = (
+  '【变更开始-A3-M1-直流配电屏月度维护】\n'
+  '【变更单号】RZKJ-FS-A3-GPD-BG-20261119-1\n'
+  '【变更等级】低风险\n'
+  '【计划开始时间】2026-11-4-11:30\n'
+  '【计划结束时间】2026-11-4-22:00\n'
+  '【现场负责人】梁伟文 ：18666094221\n')
+_FS_CORR_START2 = (
+  '更正： 【变更开始-A3-M1-直流配电屏月度维护】\n'
+  '【变更单号】RZKJ-FS-A3-GPD-BG-20261119-1\n'
+  '【变更等级】低风险\n'
+  '【计划开始时间】2026-12-2-11:40\n'
+  '【计划结束时间】2026-12-2-22:00\n'
+  '【现场负责人】梁伟文 ：18666094221\n')
+_FS_CORR_DONE = (
+  '【变更完成-A3-M1-直流配电屏月度维护】\n'
+  '【变更单号】RZKJ-FS-A3-GPD-BG-20261119-1\n'
+  '【变更等级】低风险\n'
+  '开始时间：2026-12-2-11:40\n'
+  '结束时间：2026-12-2-18:30\n'
+  '【现场负责人】梁伟文 ：18666094221\n')
+
 _CQ_HTML = (
   '<p>【变更开始-A1-M1-AB系统A路三相相电压阈值】</p>'
   '<p>【变更单号】RZKJ-CQ-A1-ZNH-YZ-20261119-1</p><p>【变更等级】高风险</p>'
@@ -63,6 +89,47 @@ _REPAIR = (
   '【操作原因】空调漏水维修 | 【影响范围】A1-M1-101机房 | '
   '【现场联系人】值班电话：0752-8883801 值班工程师：孟欣 15130286145 | '
   '【相关负责人】孟欣 15130286145 | 【发送范围】润泽&腾讯客户沟通群')
+_REPAIR_DONE = (
+  '【维修变更结束】空调漏水维修 | 【故障维修单号】RZKJ-HZ-A1-ZL-WX-20261119-1 | 【变更等级】中 | '
+  '【计划开始时间】2026-11-19 10:00 | 【计划结束时间】2026-11-19 12:00 | '
+  '【操作原因】空调漏水维修 | 【影响范围】A1-M1-101机房 | '
+  '【相关负责人】孟欣 15130286145 | 【发送范围】润泽&腾讯客户沟通群')
+
+# 惠州 A2/A3 的「地点在括号里、动词在括号外」格式（2026-12-02 口径纳入）。
+_PART_START = (
+  '【A2分部】-变更开始通知\n'
+  '变更单号：RZKJ-HZ-A2-ZL-BG-20261202-1\n'
+  '变更名称：A2-M2-冷冻站补水泵更换\n'
+  '变更等级：中级\n'
+  '计划开始时间：2026-12-02 09:00\n'
+  '计划结束时间：2026-12-02 17:00\n'
+  '现场负责人：张三\n')
+_PART_DONE = (
+  '【A2分部】-变更结束通知\n'
+  '变更单号：RZKJ-HZ-A2-ZL-BG-20261202-1\n'
+  '变更名称：A2-M2-冷冻站补水泵更换\n'
+  '变更等级：中级\n'
+  '计划开始时间：2026-12-02 09:00\n'
+  '计划结束时间：2026-12-02 17:00\n'
+  '实际开始时间：2026-12-02 09:10\n'
+  '实际结束时间：2026-12-02 16:20\n'
+  '现场负责人：张三\n')
+
+# 惠州明文形态（plain）：`【变更开始】<标题在括号外>` + 方括号字段（复用 bracket 解析）。
+_PLAIN_START = (
+  '【变更开始】A3数据中心CCTV视频安防监控系统季度维护\n'
+  '【变更单号】RZKJ-HZ-A3-ZNH-BG-20261119-1\n'
+  '【变更等级】高\n'
+  '【阈值计划开始时间】2026-11-19 10:00\n'
+  '【阈值计划结束时间】2026-11-19 12:00\n'
+  '【操作原因】季度维护\n')
+_PLAIN_DONE = (
+  '【变更结束】A3数据中心CCTV视频安防监控系统季度维护\n'
+  '【变更单号】RZKJ-HZ-A3-ZNH-BG-20261119-1\n'
+  '【变更等级】高\n'
+  '【实际开始时间】2026-11-19 10:05\n'
+  '【实际结束时间】2026-11-19 11:30\n'
+  '【操作原因】季度维护\n')
 
 # 重庆：`【值班工程师】` 单独成行（原先不在别名表里 → 当成上一条续行，把负责人
 # 污染成带【】的原文片段）
@@ -121,6 +188,17 @@ _CQ_PHONE_ONLY = (
   '<p>【变更单号】RZKJ-CQ-A2-ZL-GZ-20261121-2</p>'
   '<p>【现场联系人】值班电话：023-68174134/023-68174135</p>')
 
+# 佛山实测（2026-12-03，RZKJ-FS-A3-GPD-BG-20261119-3）：`值班室电话：…` 曾被剥出残余「室电话」
+# 当成现场负责人。冒号左侧是字段标签，只取真正的联系人姓名。
+_FS_CONTACT = (
+  '【变更开始-A3-M1-驻场维护】\n'
+  '【变更单号】RZKJ-FS-A3-GPD-BG-20261119-3\n'
+  '【变更等级】低风险\n'
+  '【计划开始时间】2026-11-19 09:00\n'
+  '【计划结束时间】2026-11-19 11:00\n'
+  '【现场联系人】值班室电话：0757-88861571    值班工程师：张羽俊 13535865311\n'
+  '【相关负责人】梁伟文 ：18666094221\n')
+
 
 def assert_equal(actual, expected, label):
   assert actual == expected, f'{label}: {actual!r} != {expected!r}'
@@ -160,6 +238,11 @@ def test_formats():
   assert_equal(cq_contact['contact'], '孟欣', '值班工程师单独成行、兜底只取姓名')
   assert '15130286145' not in cq_contact['contact'], '电话被剥掉'
 
+  fs_contact = parse.parse_message(_FS_CONTACT, _T0, park='佛山')
+  assert fs_contact is not None and fs_contact['fmt'] == 'bracket'
+  assert_equal(fs_contact['contact'], '张羽俊、梁伟文', '佛山值班室电话是标签、只取真名')
+  assert '室电话' not in fs_contact['contact'], '标签残余不得进负责人列'
+
   # 噪声（值班名单/天气）不含变更头 → 丢弃
   assert parse.parse_message(_DUTY, _T0, park='廊坊') is None
 
@@ -196,6 +279,11 @@ def test_contact_names():
   assert_equal(cn('运维部：张三'), ['张三'], '部门：姓名 → 只留真名')
   # 「科」刻意不判部门——「李科」「张科」是真实姓名，必须保留。
   assert_equal(cn('李科：13800138000'), ['李科'], '「科」结尾的两字真名保留、号码剥掉')
+  # 2026-12-03 佛山实测：`值班室电话：…` 剥掉 `值班` 后剩 `室电话`（3 字）曾被当人名。
+  # 冒号左侧是字段标签，不能再产姓名；只取真正的联系人姓名。
+  assert_equal(cn('值班室电话：0757-88861571    值班工程师：张羽俊 13535865311\n'
+                  '梁伟文 ：18666094221'),
+               ['张羽俊', '梁伟文'], '值班室电话是标签、只取真名')
 
 
 def test_cq_contact():
@@ -272,9 +360,38 @@ def test_pairing_split_by_window():
   assert_equal(by_status['已完成']['actual_end'].strftime('%H:%M'), '07:45',
                '第一轮实际结束')
   assert_equal(by_status['已完成']['contact'], '姚天毅、崔浩', '第一轮负责人')
-  assert_equal(by_status['进行中']['actual_start'].strftime('%H:%M'), '08:45',
-               '第二轮独立成条')
+  # 开始通知里的裸 开始时间/结束时间 是计划起止（现场常省「计划」二字）→ 落 planned_*
+  assert_equal(by_status['进行中']['planned_start'].strftime('%H:%M'), '08:45',
+               '第二轮：开始时间 → 计划开始')
+  assert_equal(by_status['进行中']['planned_end'].strftime('%H:%M'), '18:00',
+               '第二轮：结束时间 → 计划结束')
+  assert by_status['进行中']['actual_start'] is None, '开始通知不写实际开始'
   assert_equal(by_status['进行中']['contact'], '王新恒、张秀峰', '第二轮负责人')
+
+
+def test_correction_supersedes():
+  """「更正：」开始通知顶替上一条未完成的开始（佛山错发日期后重发，2026-12-02 实测）。"""
+  start1 = parse.parse_message(_FS_CORR_START1, _T0, park='佛山')
+  start2 = parse.parse_message(_FS_CORR_START2, _T0 + 400, park='佛山')
+  done = parse.parse_message(_FS_CORR_DONE, _T0 + 25000, park='佛山')
+  assert start1 and start2 and done, '三条通知都要解析成功'
+  assert_equal(start1['is_correction'], False, '正常开始不是更正')
+  assert_equal(start2['is_correction'], True, '「更正：」开头识别为更正')
+  assert_equal(start1['planned_start'].strftime('%m-%d %H:%M'), '11-04 11:30', '首条错发 11-4')
+
+  events = build.build_events([start1, start2, done])
+  assert_equal(len(events), 1, '更正顶替后只余一条')
+  assert_equal(events[0]['status'], '已完成', '更正后已正常结束')
+  assert_equal(events[0]['planned_start'].strftime('%m-%d %H:%M'), '12-02 11:40',
+               '窗口取更正后的 12-2')
+  assert not any(e['planned_start'].strftime('%m-%d') == '11-04' for e in events), \
+    '不留 11-04 的幽灵行'
+
+  # 反向保护：去掉「更正：」前缀 → 老逻辑保留两条（11-4 与 12-2 各一条，A18 多窗不误伤）
+  plain = parse.parse_message(_FS_CORR_START2.replace('更正： ', ''), _T0 + 400, park='佛山')
+  assert_equal(plain['is_correction'], False, '去掉前缀后不再是更正')
+  events2 = build.build_events([start1, plain, done])
+  assert_equal(len(events2), 2, '无「更正」标记时仍按窗口各计一条')
 
 
 def test_merge_notice_keys():
@@ -309,10 +426,120 @@ def test_merge_notice_keys():
   assert 'has_start' not in build.to_rows([merged2])[0], '内部键不进明细列'
 
 
-def test_dropped_formats():
-  """repair（惠州维修，无计划时间）直接丢弃；bracket 保留。"""
-  assert parse.parse_message(_REPAIR, _T0, park='惠州') is None, 'repair 不纳入统计'
+def test_repair_format():
+  """repair（惠州维修变更）：2026-12-02 起纳入统计，按工单号 + 计划窗口配成一条。"""
+  start = parse.parse_message(_REPAIR, _T0, park='惠州')
+  assert start is not None and start['fmt'] == 'repair', 'repair 纳入统计'
+  assert_equal(start['ticket_no'], 'RZKJ-HZ-A1-ZL-WX-20261119-1', 'repair 工单号')
+  assert_equal(start['dc'], 'A1', 'repair 数据中心取工单号')
+  assert_equal(start['title'], '空调漏水维修', 'repair 标题取自头部')
+  assert_equal(start['status'], '进行中', '维修变更开始 → 进行中')
+  assert_equal(start['planned_start'].strftime('%H:%M'), '10:00', 'repair 计划开始')
+
+  done = parse.parse_message(_REPAIR_DONE, _T0 + 4000, park='惠州')
+  assert done is not None and done['fmt'] == 'repair'
+  assert_equal(done['status'], '已完成', '维修变更结束 → 已完成')
+
+  events = build.build_events([start, done])
+  assert_equal(len(events), 1, 'repair 开始+结束配对成一条')
+  assert_equal(events[0]['status'], '已完成', '合并后已完成')
+
   assert parse.parse_message(_BRACKET, _T0, park='佛山')['fmt'] == 'bracket', 'bracket 保留'
+
+
+def test_part_and_card_formats():
+  """part（`【A2分部】-变更(开始|结束)通知`）与机器人卡片（`-变更通知-变更进展结束`）。"""
+  start = parse.parse_message(_PART_START, _T0, park='惠州')
+  assert start is not None and start['fmt'] == 'part', 'part 纳入统计'
+  assert_equal(start['ticket_no'], 'RZKJ-HZ-A2-ZL-BG-20261202-1', 'part 工单号')
+  assert_equal(start['dc'], 'A2', 'part 数据中心取工单号')
+  assert_equal(start['title'], 'A2-M2-冷冻站补水泵更换', 'part 标题取自正文变更名称')
+  assert_equal(start['status'], '进行中', '变更开始 → 进行中')
+
+  done = parse.parse_message(_PART_DONE, _T0 + 4000, park='惠州')
+  assert done is not None and done['fmt'] == 'part'
+  assert_equal(done['status'], '已完成', '变更结束 → 已完成')
+
+  events = build.build_events([start, done])
+  assert_equal(len(events), 1, 'part 开始+结束配对成一条')
+  assert_equal(events[0]['status'], '已完成', '合并后已完成')
+
+  # 无工单号时园区代号从头部地点取（A2分部→A2、惠州A3分部→A3）
+  bare = parse.parse_message('【A2分部】-变更结束通知\n变更名称：X\n', _T0, park='惠州')
+  assert_equal(bare['dc'], 'A2', '无工单号从头部地点取 A2')
+  bare3 = parse.parse_message('【惠州A3分部】-变更开始通知\n变更名称：Y\n', _T0, park='惠州')
+  assert_equal(bare3['dc'], 'A3', '惠州A3分部 → A3')
+
+  # 机器人交互卡片：格式层本就认得（_RE_CARD），靠发送方放开进入统计，格式层零改动
+  fmt, _title, status = parse.detect_format('【惠州A3分部】-变更通知-变更进展结束')
+  assert_equal((fmt, status), ('card', '已完成'), '卡片结束 → card/已完成')
+  card = parse.parse_message(
+    '【惠州A3分部】-变更通知-变更进展结束\n变更名称：A3-某变更\n', _T0, park='惠州')
+  assert card is not None and card['fmt'] == 'card'
+  assert_equal(card['status'], '已完成', '卡片结束 → 已完成')
+
+
+def test_plain_format():
+  """plain（`【变更开始】<标题在括号外>`，惠州）：复用 bracket 解析，按工单号 + 计划窗口配对。"""
+  start = parse.parse_message(_PLAIN_START, _T0, park='惠州')
+  assert start is not None and start['fmt'] == 'bracket', 'plain 复用 bracket 解析'
+  assert_equal(start['ticket_no'], 'RZKJ-HZ-A3-ZNH-BG-20261119-1', 'plain 工单号')
+  assert_equal(start['dc'], 'A3', 'plain 数据中心取工单号')
+  assert_equal(start['title'], 'A3数据中心CCTV视频安防监控系统季度维护', 'plain 标题在括号外')
+  assert_equal(start['status'], '进行中', '变更开始 → 进行中')
+  assert_equal(start['type'], '高风险变更', '等级「高」→ 高风险变更')
+  assert_equal(start['planned_start'].strftime('%H:%M'), '10:00',
+               '阈值计划开始时间解析为计划起止')
+
+  done = parse.parse_message(_PLAIN_DONE, _T0 + 4000, park='惠州')
+  assert done is not None and done['fmt'] == 'bracket', 'plain 结束也复用 bracket'
+  assert_equal(done['status'], '已完成', '变更结束 → 已完成')
+  assert_equal(done['actual_end'].strftime('%H:%M'), '11:30', '实际结束时间')
+
+  events = build.build_events([start, done])
+  assert_equal(len(events), 1, 'plain 开始+结束配对成一条')
+  assert_equal(events[0]['status'], '已完成', '合并后已完成')
+  assert_equal(events[0]['ticket_no'], 'RZKJ-HZ-A3-ZNH-BG-20261119-1', '合并后保留工单号')
+
+
+def test_skip_interactive_cards():
+  """`_parse_rows` 只统计真人文本：运营监控中心的交互占位卡片一律跳过（是文本的重复渲染）。"""
+  from service.scheduled_task.change_notice import config, source, workflow
+
+  engineer = {
+    'chat_id': 'oc_hz_test', 'create_time': _T0, 'sender': '张三',
+    'text': _PLAIN_START, 'raw': {'msg_type': 'text'},
+  }
+  # 占位卡片正文只有「头部 + 请升级…」，真正的正文在 raw.body.user_dsl，不入统计
+  card_text = '【惠州A3分部】-变更开始通知\n请升级至最新版本客户端，以查看内容'
+  card = {
+    'chat_id': 'oc_hz_test', 'create_time': _T0 + 60, 'sender': '运营监控中心',
+    'text': card_text,
+    'raw': {'msg_type': 'interactive', 'body': {'user_dsl': '【变更开始】真实内容'}},
+  }
+
+  # 该占位文本若漏进解析，会被 `_RE_PART` 命成「无单号/无时间」幽灵行 → 必须在 parse 前跳过
+  ghost = parse.parse_message(card_text, _T0 + 60, park='惠州')
+  assert ghost is not None and ghost['fmt'] == 'part', '占位卡片文本会解析成幽灵行'
+  assert_equal(ghost['ticket_no'], '', '幽灵行无工单号')
+  assert ghost['planned_start'] is None, '幽灵行无计划时间'
+
+  orig_map = config.park_chat_map
+  orig_load = source.load_messages
+  orig_ready = workflow._schema_ready
+  config.park_chat_map = lambda parks=None: {'惠州': 'oc_hz_test'}
+  source.load_messages = lambda start_s, end_s, chat_ids=None: [engineer, card]
+  workflow._schema_ready = True  # 跳过建表 DDL，避免连库
+  try:
+    parsed = workflow._parse_rows(0, 1, ['惠州'])
+  finally:
+    config.park_chat_map = orig_map
+    source.load_messages = orig_load
+    workflow._schema_ready = orig_ready
+
+  assert_equal(len(parsed), 1, '只解析真人文本，交互卡片被跳过')
+  assert_equal(parsed[0]['fmt'], 'bracket', '保留真人明文报文')
+  assert_equal(parsed[0]['ticket_no'], 'RZKJ-HZ-A3-ZNH-BG-20261119-1', '真人报文工单号正确')
 
 
 def test_ph_format():
@@ -333,6 +560,14 @@ def test_ph_format():
     moved = parse.parse_message(_PH.replace('2、位置：Y楼', f'2、位置：{letter}'),
                                 _T0, park='平湖AB')
     assert_equal(moved['dc'], code, f'{letter} → {code}')
+
+  # 平湖实测（2026-12-03）：楼宇别名夹在更长的地点串里（`Z楼M2模组冷冻站`），
+  # 不是只有 `X楼` 三个字，仍要映射到数据中心代号。
+  for raw, code in (('Z楼M2模组冷冻站', 'A2'), ('Y楼UPS电池室', 'A1'),
+                    ('W楼冷冻站', 'M3M4')):
+    moved = parse.parse_message(_PH.replace('2、位置：Y楼', f'2、位置：{raw}'),
+                                _T0, park='平湖AB')
+    assert_equal(moved['dc'], code, f'{raw} → {code}')
 
   done = parse.parse_message(_PH.replace('】开启', '】完成'), _T0 + 4000, park='平湖AB')
   assert_equal(done['status'], '已完成', '完成 → 已完成')
@@ -724,11 +959,15 @@ def main():
   test_formats()
   test_contact_names()
   test_cq_contact()
-  test_dropped_formats()
+  test_repair_format()
+  test_part_and_card_formats()
+  test_plain_format()
+  test_skip_interactive_cards()
   test_ph_format()
   test_ph_pairing()
   test_pairing()
   test_pairing_split_by_window()
+  test_correction_supersedes()
   test_merge_notice_keys()
   test_rows_and_overview()
   test_time_parse()

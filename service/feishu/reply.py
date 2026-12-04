@@ -31,6 +31,99 @@ def build_markdown_card(text: str) -> str:
   return json.dumps(card, ensure_ascii=False)
 
 
+def build_card_dict(
+  title: str,
+  text: str,
+  actions: list,
+  template: str = 'blue',
+) -> dict:
+  """构造带标题 + markdown 正文 + 按钮的交互卡片 dict（`build_action_card` 的 dict 版）。"""
+  elements = [{'tag': 'markdown', 'content': text}]
+  buttons = []
+  for a in actions:
+    buttons.append({
+      'tag': 'button',
+      'text': {'tag': 'plain_text', 'content': a.get('text', '按钮')},
+      'type': a.get('type', 'primary'),
+      'value': a.get('value') or {},
+    })
+  if buttons:
+    elements.append({'tag': 'action', 'actions': buttons})
+  return {
+    'config': {'wide_screen_mode': True, 'update_multi': True},
+    'header': {
+      'template': template,
+      'title': {'tag': 'plain_text', 'content': title},
+    },
+    'elements': elements,
+  }
+
+
+def build_action_card(
+  title: str,
+  text: str,
+  actions: list,
+  template: str = 'blue',
+) -> str:
+  """构造带标题 + markdown 正文 + 按钮的交互卡片 JSON 串。
+
+  `actions` 每项：{'text': 按钮文字, 'value': 回传值 dict, 'type': 'primary'|'default'}。
+  """
+  return json.dumps(build_card_dict(title, text, actions, template), ensure_ascii=False)
+
+
+def build_confirm_form_card(
+  title: str,
+  text: str,
+  reminder_id: str,
+  template: str = 'blue',
+) -> dict:
+  """「超时原因 + 确认」一步提交的表单卡（dict，供 `create_card_json` 发送）。
+
+  表单含超时原因输入框（`form_value['overdue_reason']`，选填）与「确认」提交按钮，按钮回传
+  `action='confirm'` 与 `reminder_id`。原因可留空（确认通知里记「（未填写）」）；确认后另发「确认通知」，不回填本卡。
+  """
+  form = {
+    'tag': 'form',
+    'name': 'overdue_reason_form',
+    'elements': [
+      {
+        'tag': 'input',
+        'name': 'overdue_reason',
+        'label': {'tag': 'plain_text', 'content': '超时原因（选填）'},
+        'placeholder': {
+          'tag': 'plain_text',
+          'content': '例如：现场处置难度大，预计延后 1 小时完成',
+        },
+        'max_length': 200,
+        'input_type': 'multiline_text',
+      },
+      {
+        'tag': 'button',
+        'name': 'overdue_reason_submit',
+        'text': {'tag': 'plain_text', 'content': '确认'},
+        'type': 'primary',
+        'action_type': 'form_submit',
+        'value': {
+          'action': 'confirm',
+          'reminder_id': reminder_id,
+        },
+      },
+    ],
+  }
+  return {
+    'config': {'wide_screen_mode': True, 'update_multi': True},
+    'header': {
+      'template': template,
+      'title': {'tag': 'plain_text', 'content': title},
+    },
+    'elements': [
+      {'tag': 'markdown', 'content': text},
+      form,
+    ],
+  }
+
+
 def build_bind_card() -> str:
   """未绑定用户引导卡片：提示直接发验证码（纯文字，不依赖卡片回传）。"""
   return build_markdown_card(
@@ -109,6 +202,43 @@ async def create_card(chat_id: str, text: str, client=None) -> None:
   )
   response = await asyncio.to_thread(client.im.v1.message.create, request)
   _check(response, 'create_card')
+
+
+async def create_card_json(
+  receive_id: str,
+  card_json: str,
+  *,
+  receive_id_type: str = 'chat_id',
+  client=None,
+) -> Optional[str]:
+  """发送任意交互卡片 JSON（群传 chat_id、个人传 open_id），返回 message_id。
+
+  `card_json` 可以是 JSON 串或卡片 dict —— 飞书要求 message content 是 JSON **字符串**，
+  dict 在此统一序列化（`build_confirm_form_card` 等返回 dict）。
+  """
+  client = client or get_api_client()
+  if not client:
+    return None
+  if not isinstance(card_json, str):
+    card_json = json.dumps(card_json, ensure_ascii=False)
+  from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
+  request = (
+    CreateMessageRequest.builder()
+    .receive_id_type(receive_id_type)
+    .request_body(
+      CreateMessageRequestBody.builder()
+      .receive_id(receive_id)
+      .msg_type('interactive')
+      .content(card_json)
+      .build(),
+    )
+    .build()
+  )
+  response = await asyncio.to_thread(client.im.v1.message.create, request)
+  _check(response, 'create_card_json')
+  data = getattr(response, 'data', None)
+  return getattr(data, 'message_id', None)
 
 
 async def update_card(message_id: str, text: str, client=None) -> None:

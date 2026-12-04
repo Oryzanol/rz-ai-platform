@@ -209,10 +209,10 @@ Redis 不可用 / 调度器禁用时降级为本地信号量。
 
 | 页面 | 目录 | 口径 |
 |------|------|------|
-| 变更统计 `/ops/change-notice` | `scheduled_task/change_notice/` | 园区日常运维群里**人发的**每日变更通知（机器人卡片不计），按自然日汇总「园区 × 数据中心」的变更类型 / 维护事项 / 执行状态 |
+| 变更统计 `/ops/change-notice` | `scheduled_task/change_notice/` | 园区日常运维群里的每日变更通知（**机器人和人发的都统计**），按自然日汇总「园区 × 数据中心」的变更类型 / 维护事项 / 执行状态 |
 | 事件统计 `/ops/incident-stats` | `scheduled_task/incident_stats/` | 飞书园区群通报为入口，一行 = 一次已通报事件（速报 + 通报配对），按告警触发态时间精确同秒匹配 |
 
-两者的原始消息都落在 PG `dcim_incident_reports`（`FEISHU_GROUP_INGEST_ENABLED` 旁路入库），读时按窗口解析，不固化快照。
+两者的原始群消息经 `FEISHU_GROUP_INGEST_ENABLED` 旁路入库（事件落 `dcim_incident_reports`、变更落 `dcim_change_reports`），读时按窗口解析，不固化快照。
 
 ### 9. DCIM 动环数据接入（Kafka → PostgreSQL + TDengine）
 

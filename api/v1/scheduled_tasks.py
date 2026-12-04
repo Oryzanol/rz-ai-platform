@@ -675,6 +675,8 @@ async def list_incident_periods(
 
 
 _SUMMARY_SHEET = '事件汇总'
+# 已从生成侧移除的两列：旧产物仍带着，看板读时即时隐藏，不必等重跑
+_INCIDENT_HIDDEN_COLUMNS = ('速报内容', '首报内容')
 
 
 def _pick_incident_runs(runs: list, key_of: dict) -> dict[str, object]:
@@ -823,6 +825,13 @@ async def get_incident_period_sheet(period_key: str, name: str, request: Request
     records.extend(rows)
   if not found:
     raise HTTPException(404, 'Sheet 不存在')
+
+  # 旧产物里仍带「速报内容/首报内容」（已从生成侧删除）：看板即时隐藏
+  if any(col in _INCIDENT_HIDDEN_COLUMNS for col in columns):
+    columns = [col for col in columns if col not in _INCIDENT_HIDDEN_COLUMNS]
+    for record in records:
+      for col in _INCIDENT_HIDDEN_COLUMNS:
+        record.pop(col, None)
 
   if name == _SUMMARY_SHEET:
     # 每份产物都自带一行「总计」，合并后只留一行（按各列重算）

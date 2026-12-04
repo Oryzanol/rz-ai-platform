@@ -2,8 +2,8 @@
 
 窗口＝**当天**（`Asia/Shanghai` 00:00 ~ 运行时刻，按消息 `create_time` 归属）。
 定时预设 18:10 跑时即「当天截至 18:10」；当天更晚的消息次日那轮不再回头统计。
-只统计人发的消息：机器人（`app_id`）消息**不入库**，WS 与回补两路都丢弃；
-读侧仍要求 `sender_id_type='open_id'` 作纵深防御。
+**人与机器人发的变更通知都统计**（2026-12-02 口径）：WS 入库与回补都不再按发送方丢弃，
+读取层也不限 `sender_id_type`；机器人噪声由 `parse.parse_message` 返回 None 自然丢弃。
 
 落库与产物路径对齐事件统计表 / 不合规检查：`finish_run` 必写
 status/artifact_urls/error/duration_ms；产物落 `{DATA_DIR}/{thread_id}/{dataset_id}/`，
@@ -67,17 +67,19 @@ def file_name(window: dict) -> str:
 
 
 def _human_only(rows: list[dict]) -> list[dict]:
-  """机器人（`id_type=app_id`）消息不入变更表；WS 已在入口丢弃，这里兜住回补/回捞。"""
+  """已停用，保留备查：2026-12-02 起机器人与人发的变更通知都统计，回补不再调此过滤。"""
   return [r for r in rows if (r.get('sender_id_type') or '') != 'app_id']
 
 
-# 仅佛山/惠州纳入机器人发的「变更进展」交互卡片。其他园区（廊坊/重庆/平湖）也有
-# 同类卡片，但它们的 `text` 只有标题 + 占位符、正文取不到，放开会解析成空字段幽灵行。
+# 已停用，保留备查：自 2026-12-02 起只统计真人文本、交互卡片一律跳过（见 `_parse_rows`）。
+# 原先只对佛山/惠州合成卡片正文再解析，其它园区卡片正文取不到就跳过。
 _CARD_PARKS = frozenset({'佛山', '惠州'})
 
 
 def _card_text(raw: dict) -> str:
   """交互卡片 → `标题\\n正文`（正文按 `\\n` 拼接各 element 文本）；取不到返回 ''。
+
+  已停用，保留备查：统计链自 2026-12-02 起跳过所有交互卡片，本函数不再被调用。
 
   存储形态 `raw = {"body": "<JSON字符串>", "msg_type": "interactive"}`，
   `body = {"title", "user_dsl", ...}`，`user_dsl` 再一层 JSON，正文在
@@ -123,7 +125,7 @@ async def sync_window(start_s: int, end_s: int, parks: list[str] | None = None) 
       for message_id in recalled:
         change_source.delete_report(chat_id, message_id)
       recalled_n += len(recalled)
-      saved += change_source.save_reports(_human_only(rows))
+      saved += change_source.save_reports(rows)
     except Exception as e:  # 单群失败不拖垮其余园区
       logger.warning('[ChangeNotice] 同步群消息失败 park=%s chat=%s: %s', park, chat_id, e)
       failed.append(park)
@@ -273,10 +275,12 @@ async def _background_refresh(marker: str, day: str, parks_key: str,
 
 
 def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> list[dict]:
-  """读库 → 只留人发消息 → 确定性解析（同步；不调模型、不配对）。
+  """读库 → 确定性解析（同步；不调模型、不配对）。**只统计真人文本报文**。
 
-  交互卡片按园区决定是否纳入：**只有佛山/惠州的卡片合成正文再解析**；其余园区的
-  卡片（正文取不到）直接跳过，避免出现空字段幽灵事件。
+  运营监控中心会把每条工程师文本再渲染成一张交互卡片（`msg_type='interactive'`，正文只在
+  `raw.body.user_dsl`，`text` 只有占位符 `请升级至最新版本客户端`）——那是重复，一律跳过，
+  只解析 `text` 报文（各园区 `lf`/`bracket`/`plain`/`repair`/`part`/`ph`）。占位卡片若漏进
+  解析还会被 `_RE_PART` 命成「无单号/无时间的幽灵行」，故必须在 parse 之前跳过。
   """
   mapping = config.park_chat_map(parks)
   if not mapping:
@@ -286,21 +290,15 @@ def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> lis
   messages = change_source.load_messages(start_s, end_s, chat_ids=list(chat_to_park))
   parsed: list[dict] = []
   for row in messages:
-    if (row.get('sender_id_type') or '') != 'open_id':
-      continue
     park = chat_to_park.get(row.get('chat_id') or '', '')
     raw = row.get('raw') or {}
     if isinstance(raw, dict) and raw.get('msg_type') == 'interactive':
-      if park not in _CARD_PARKS:
-        continue
-      text = _card_text(raw)
-      if not text:
-        continue
-    else:
-      text = row.get('text') or ''
+      continue  # 只统计真人文本；运营监控中心的占位卡片是重复，不入统计
+    text = row.get('text') or ''
+    # 姓名未反查到时留空（别把 open_id 当名字），展示层写「未知发送者」
     event = parse.parse_message(
       text, row.get('create_time') or 0, park=park,
-      sender=(row.get('sender') or row.get('sender_id') or ''))
+      sender=(row.get('sender') or ''))
     if event:
       parsed.append(event)
   return parsed

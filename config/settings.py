@@ -620,6 +620,27 @@ class Settings(BaseSettings):
   # 预报窗口天数（今天起 N 个自然日）；页面看未来 N 天，**推送仍只取明天**。
   CHANGE_FORECAST_DAYS: int = 7
 
+  # ==================== 日常运维：变更超时未完成提醒 ====================
+  # 变更已过计划结束时间仍未收到「变更完成」通知 → 给提醒账号私聊发一条带**超时原因输入框（选填）+
+  # 「确认」按钮**的提醒卡片；点确认（原因可留空，空则记「（未填写）」）→ 记录并另发「确认通知」；
+  # 未确认到点升级一次（无「已确认」升级）。**只发提醒账号私聊，不发任何群，绝不触达真实报文发送者**。
+  CHANGE_REMINDER_ENABLED: bool = False
+  # 已废弃：不再往群里发提醒，仅保留配置项避免改动引用的默认值。
+  CHANGE_REMINDER_CHAT_ID: str = ''
+  # 提醒账号（open_id）：接收超时提醒卡片、升级 DM 与确认通知。默认运营监控中心。
+  CHANGE_REMINDER_ALERT_OPEN_ID: str = 'ou_0abbbdaf28af98fcaa900b486803d364'
+  # 后台扫描间隔（秒），默认 10 分钟。
+  CHANGE_REMINDER_SCAN_INTERVAL_SECONDS: int = 600
+  # 扫描回看窗口（小时）：只看最近 N 小时内的变更事件（完成检测也在此窗口内）。
+  CHANGE_REMINDER_LOOKBACK_HOURS: int = 48
+  # 过了计划结束时间后再宽限多少分钟才提醒（0 = 到点即提醒）。
+  CHANGE_REMINDER_GRACE_MINUTES: int = 0
+  # 未点「已收到」→ 首次提醒后多少分钟升级（「已确认后」升级已整条删除）。
+  CHANGE_REMINDER_NO_ACK_ESCALATE_MINUTES: int = 30
+  # 超期超过 N 小时的历史变更**不再提醒**（默认 24h＝只看 1 天内到期的）。防止计划结束很早、
+  # 但消息近 48h 被重发才进扫描窗口的老单持续骚扰（实测有超 28 天仍被提醒）。0 = 不设上限。
+  CHANGE_REMINDER_MAX_OVERDUE_HOURS: int = 24
+
   # 实时数据用**独立消费组**：和配置类同组的话，配置线程重启触发的 rebalance
   # 会把实时消费一起带停（同组内不同 topic 的成员是一起 rebalance 的）
   KAFKA_REAL_DATA_GROUP_ID: str = 'rz-dcim-realdata'

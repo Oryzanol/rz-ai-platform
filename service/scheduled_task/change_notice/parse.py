@@ -1,15 +1,18 @@
 """变更通知报文解析（纯函数：不连库、不调外部接口）。
 
-现场有四种报文形态（实测样本 2026-11-19）：
+现场有七种报文形态（实测样本 2026-12-02）：
 
 - `lf`      【变更开始-通知】 / 【变更完成-通知】，竖线或换行分隔 `标签：值`（廊坊）
 - `ph`      【…维护通告】开启 / `-开始` / 【…变更通告】-开启，编号列表 `1、标题：…`（平湖AB）
 - `bracket` 【变更开始-<标题>】 / 【变更结束-…】，方括号字段 `【变更单号】值`（佛山/重庆）
+- `plain`   【变更开始】<标题在括号外>，方括号字段（惠州，复用 `bracket` 解析，`fmt` 记 `bracket`）
 - `repair`  【维修变更开始】 / 【维修变更完成】，方括号字段（惠州）
+- `part`    【<地点>】-变更结束通知 / -变更开始通知，地点在括号里、动词在括号外（惠州 A2/A3）
+- `card`    【<地点>】-变更通知-变更进展(开始|结束)（佛山/惠州机器人发的交互卡片标题）
 
-**统计纳入 `lf` / `bracket` / `ph`**（见 `_ENABLED_FORMATS`）；`ph` 的「位置」是楼宇字母
-（Y楼/Z楼/W），按 `_DC_ALIASES` 映射成数据中心代号。`repair`（维修变更）不算正常变更，
-`parse_message` 直接丢弃。
+解析全部纳入（见 `_ENABLED_FORMATS`）；**统计侧只算真人文本报文、跳过 `card`**（占位卡片是
+工程师文本的重复，见 `workflow._parse_rows`）。`ph` 的「位置」是楼宇字母（Y楼/Z楼/W），
+按 `_DC_ALIASES` 映射成数据中心代号；`part` 的园区代号从头部地点里取（`A2分部`→A2）。
 **必须保留【】**：`incident_stats.feishu._norm` 会把【】改成 []，这里不能复用。
 噪声（值班名单/天气/@_all 说明）不含变更头，`detect_format` 返回空 → 丢弃。
 """
@@ -29,11 +32,22 @@ _RE_LF = re.compile(r'【\s*变更\s*(开始|完成|结束)\s*-?\s*通知\s*】'
 _RE_REPAIR = re.compile(
   r'【\s*维修变更\s*(开始|完成|结束)\s*】\s*[|｜]?\s*([^【\n|｜]{0,60})')
 _RE_BRACKET = re.compile(r'【\s*变更\s*(开始|完成|结束)\s*[-—－]\s*([^】]{1,60})】')
+# 惠州另一种形态：括号里只有动词、标题紧跟在 `】` 后（不是 `【变更开始-标题】`）：
+# `【变更开始】A3数据中心阈值调整` + 后续 `【变更单号】…` 方括号字段。与 `_RE_BRACKET`
+# （括号内含 `-标题`）、`_RE_LF`（`-通知`）、`_RE_REPAIR`（`维修变更`）都不重叠。
+_RE_BRACKET_PLAIN = re.compile(r'【\s*变更\s*(开始|完成|结束)\s*】\s*([^\n【]{1,60})')
 # 佛山/惠州机器人发的**交互卡片**标题：`【A2分部】-变更通知-变更进展开始`
 # （也有 `【惠州A3分部】-变更通知-变更进展结束`）。只认带「变更进展」的卡片；
 # `-变更通知-变更开始`（无「进展」）**无任何时间**，不能纳入（否则出 anchor=None 幽灵行）。
 _RE_CARD = re.compile(
   r'【[^】]{0,40}】\s*[-－—]\s*变更通知\s*[-－—]\s*变更进展\s*(开始|结束)')
+# 惠州 `【A2分部】-变更结束通知` / `【惠州A3分部】-变更开始通知`：地点在括号里、动词在括号外。
+# 与 `_RE_CARD` 不重叠（那条要 `-变更通知-变更进展`，本条是 `-变更(开始|结束|完成)通知`）。
+_RE_PART = re.compile(
+  r'【\s*([^】]{0,20}?)\s*】\s*[-－—]\s*变更\s*(开始|结束|完成)\s*通知')
+# 报文以「更正：」开头 = 对上一条的更正（错发日期/内容后重发）。`build._pair_bucket`
+# 用它让这条开始通知顶替上一条尚未完成的开始，避免错发的旧窗口留成「进行中」幽灵行。
+_RE_CORRECTION = re.compile(r'^\s*更正\s*[:：]?')
 
 _BRACKET_FIELD = re.compile(r'^【([^】]{1,20})】\s*[:：]?\s*(.*)$')
 _NUMBERED = re.compile(r'^\d{1,2}\s*[、.．]\s*(.+)$')
@@ -56,6 +70,8 @@ _ALIASES = {
   '值班工程师': 'contact_fallback', '值班人员': 'contact_fallback',
   '计划开始时间': 'pstart', '预计开始时间': 'pstart',
   '计划结束时间': 'pend', '预计完成时间': 'pend', '预计结束时间': 'pend',
+  # 惠州阈值变更的「阈值计划开始/结束时间」：含「计划」，恒为计划起止（不随开始/结束翻转）
+  '阈值计划开始时间': 'pstart', '阈值计划结束时间': 'pend',
   '开始时间': 'astart', '结束时间': 'aend',
   '实际开始时间': 'astart', '实际结束时间': 'aend', '完成时间': 'aend',
   '变更描述': 'reason', '变更开始描述': 'reason', '操作原因': 'reason',
@@ -65,17 +81,23 @@ _ALIASES = {
   '时间': 'window',
 }
 
+# 变更「开始」通知里的裸 `开始时间 / 结束时间` 就是**计划**起止（现场常省掉「计划」二字）；
+# 「完成」通知里的裸 `开始时间 / 结束时间` 才是**实际**起止。故只在「开始」通知（status 进行中）
+# 里把这两个标签改写为计划键，其余标签仍按 `_ALIASES`。
+_START_TIME_ALIASES = {'开始时间': 'pstart', '结束时间': 'pend'}
+
 # 已知噪声标签：不取值、也不并入上一条字段（否则会污染「现场负责人」）
 _IGNORED_LABELS = frozenset({'发送范围'})
 
 # 需要累加而非首见即定的字段键：负责人分「负责人 / 值班兜底」两档，各自可来自多个标签
 _ACCUMULATE_KEYS = frozenset({'contact', 'contact_fallback'})
 
-# 统计正式变更报文：廊坊式 `lf`（`【变更开始-通知】` + 标签：值）、方括号式 `bracket`
-# （佛山/重庆 `【变更开始-<标题>】` + 【标签】值）与平湖编号列表 `ph`（`【…维护通告】开启`，
-# 无工单号，位置按 `_DC_ALIASES` 映射数据中心）。`repair`（惠州维修变更，无计划时间）
-# 不算正常变更，按用户口径丢弃。旧格式的解析代码与正则保留，改回本集合即可回退。
-_ENABLED_FORMATS = frozenset({'lf', 'bracket', 'ph', 'card'})
+# 统计全部变更报文：廊坊式 `lf`（`【变更开始-通知】` + 标签：值）、方括号式 `bracket`
+# （佛山/重庆 `【变更开始-<标题>】` + 【标签】值）、平湖编号列表 `ph`（`【…维护通告】开启`，
+# 无工单号，位置按 `_DC_ALIASES` 映射数据中心）、惠州 `repair`（维修变更，无计划时间）
+# 与 `part`（`【A2分部】-变更结束通知`，地点在括号里）、机器人交互卡片 `card`。
+# 2026-12-02 口径：维修变更与机器人发的通知都纳入；开始/结束按既有配对逻辑合并。
+_ENABLED_FORMATS = frozenset({'lf', 'bracket', 'ph', 'card', 'repair', 'part'})
 
 # 未登记标签里命中这些词才值得交给模型兜底；否则仍按续行处理
 # （`5F-3#电力室:` 这类影响范围的续行没有语义提示词，不能被当成缺失字段）。
@@ -115,6 +137,8 @@ _RANGE_DASH = re.compile(r'(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})')
 _TIME_PAIR = re.compile(r'(\d{1,2})\s*[:：]\s*(\d{1,2})')
 
 _DC_TOKEN = re.compile(r'^(?:[AC]\d{1,2}|B\d{1,2}M\d{1,2})$')
+# 从 `part` 头部地点里抠园区代号（`A2分部`→A2、`惠州A3分部`→A3、`B1M2…`→B1M2）
+_DC_ANY = re.compile(r'([AC]\d{1,2}|B\d{1,2}M\d{1,2})')
 _DC_WITH_SPACE = re.compile(r'([A-Za-z]\d{1,2}(?:M\d{1,2})?)\s*数据中心')
 # 平湖 ET15 编号列表按楼宇字母写位置（2、位置：Y楼），映射到数据中心代号
 _DC_ALIASES = {'Y楼': 'A1', 'Z楼': 'A2', 'W楼': 'M3M4',
@@ -134,7 +158,9 @@ def _status_of(verb: str) -> str:
 
 
 def _is_header_line(line: str) -> bool:
-  return any(p.search(line) for p in (_RE_PH, _RE_LF, _RE_REPAIR, _RE_BRACKET, _RE_CARD))
+  return any(p.search(line)
+             for p in (_RE_PH, _RE_LF, _RE_REPAIR, _RE_BRACKET, _RE_BRACKET_PLAIN,
+                       _RE_CARD, _RE_PART))
 
 
 def detect_format(text: str) -> tuple[str, str, str]:
@@ -151,17 +177,29 @@ def detect_format(text: str) -> tuple[str, str, str]:
   m = _RE_BRACKET.search(text)
   if m:
     return 'bracket', (m.group(2) or '').strip(), _status_of(m.group(1))
+  m = _RE_BRACKET_PLAIN.search(text)
+  if m:
+    # 惠州明文形态：`【变更开始】<标题在括号外>`，复用 bracket 的方括号字段解析。
+    return 'bracket', (m.group(2) or '').strip(), _status_of(m.group(1))
   m = _RE_CARD.search(text)
   if m:
     return 'card', '', _status_of(m.group(1))
+  m = _RE_PART.search(text)
+  if m:
+    # 头部地点（`A2分部` / `惠州A3分部`）留空标题，由正文 `变更名称/标题/内容` 提供，
+    # 园区代号在 `parse_message` 里从这段地点取。
+    return 'part', '', _status_of(m.group(2))
   return '', '', ''
 
 
-def _field_key(label: str) -> str:
-  return _ALIASES.get(label.strip(), '')
+def _field_key(label: str, is_start: bool = False) -> str:
+  key = label.strip()
+  if is_start:
+    return _START_TIME_ALIASES.get(key) or _ALIASES.get(key, '')
+  return _ALIASES.get(key, '')
 
 
-def _classify_line(line: str) -> tuple[str, str, str]:
+def _classify_line(line: str, is_start: bool = False) -> tuple[str, str, str]:
   """→ `('field', key, value)` / `('unknown', label, value)` / `('cont', '', text)` /
   `('skip', '', '')`。
 
@@ -173,8 +211,8 @@ def _classify_line(line: str) -> tuple[str, str, str]:
     label = m.group(1).strip()
     if label in _IGNORED_LABELS:
       return 'skip', '', ''
-    if _field_key(label):
-      return 'field', _field_key(label), m.group(2).strip()
+    if _field_key(label, is_start):
+      return 'field', _field_key(label, is_start), m.group(2).strip()
     if _HINT_RE.search(label):
       return 'unknown', label, m.group(2).strip()
   m = _NUMBERED.match(line)
@@ -182,8 +220,8 @@ def _classify_line(line: str) -> tuple[str, str, str]:
     inner = m.group(1).strip()
     for pattern in (_BRACKET_FIELD, _PLAIN):
       m2 = pattern.match(inner)
-      if m2 and _field_key(m2.group(1)):
-        return 'field', _field_key(m2.group(1)), m2.group(2).strip()
+      if m2 and _field_key(m2.group(1), is_start):
+        return 'field', _field_key(m2.group(1), is_start), m2.group(2).strip()
     m2 = _BRACKET_FIELD.match(inner) or _PLAIN.match(inner)
     label = m2.group(1).strip() if m2 else ''
     if label in _IGNORED_LABELS:
@@ -196,14 +234,14 @@ def _classify_line(line: str) -> tuple[str, str, str]:
     label = m.group(1).strip()
     if label in _IGNORED_LABELS:
       return 'skip', '', ''
-    if _field_key(label):
-      return 'field', _field_key(label), m.group(2).strip()
+    if _field_key(label, is_start):
+      return 'field', _field_key(label, is_start), m.group(2).strip()
     if _HINT_RE.search(label):
       return 'unknown', label, m.group(2).strip()
   return 'cont', '', line
 
 
-def _extract_fields(norm: str) -> tuple[dict[str, str], list[str]]:
+def _extract_fields(norm: str, is_start: bool = False) -> tuple[dict[str, str], list[str]]:
   """逐行取 `标签：值`，无标签非空行作为上一条值的续行（首见标签优先）。
 
   负责人两类键（`contact` / `contact_fallback`）**累加**而非首见即定：现场常把
@@ -217,7 +255,7 @@ def _extract_fields(norm: str) -> tuple[dict[str, str], list[str]]:
     line = raw.strip()
     if not line or _is_header_line(line):
       continue
-    kind, key, value = _classify_line(line)
+    kind, key, value = _classify_line(line, is_start)
     if kind == 'field':
       if key in _ACCUMULATE_KEYS:
         prev = fields.get(key, '')
@@ -265,18 +303,32 @@ def contact_names(value: str) -> list[str]:
 
   现场写法示例：`值班电话：023-68174134\n值班工程师：朱传佳：18600886680\n秦   昊：16636732002`
   → `['朱传佳', '秦昊']`。
+
+  冒号左侧是标签/字段名（如 `值班室电话`），右侧才是值：左侧只有本身是纯人名才收，
+  绝不对标签剥前缀（否则 `值班室电话` 会剥出残余 `室电话` 当成姓名）。
   """
   names: list[str] = []
   text = _merge_name_gaps(value or '')
-  for part in _NAME_SEP.split(text):
-    name = _LABEL_PREFIX.sub('', part.strip())
-    name = _DIGIT_PUNCT.sub('', name).strip()
-    if not name:
-      continue
-    if len(name) >= 3 and _ORG_SUFFIX.search(name):
-      continue
-    if (_NAME_PLAIN.match(name) or _NAME_ETHNIC.match(name)) and name not in names:
-      names.append(name)
+  pieces = re.split(r'[：:]', text)
+  for idx, piece in enumerate(pieces):
+    label_side = idx < len(pieces) - 1  # 后面还有冒号 → 本段是冒号左侧
+    for tok in _NAME_SEP.split(piece):
+      tok = tok.strip()
+      if not tok:
+        continue
+      if label_side:
+        if _LABEL_PREFIX.match(tok):     # 标签词开头 → 整段是字段标签，不产姓名
+          continue
+        cand = _DIGIT_PUNCT.sub('', tok).strip()
+      else:
+        cand = _LABEL_PREFIX.sub('', tok)          # 值侧：允许剥粘连标签前缀
+        cand = _DIGIT_PUNCT.sub('', cand).strip()
+      if not cand:
+        continue
+      if len(cand) >= 3 and _ORG_SUFFIX.search(cand):
+        continue
+      if (_NAME_PLAIN.match(cand) or _NAME_ETHNIC.match(cand)) and cand not in names:
+        names.append(cand)
   return names
 
 
@@ -330,7 +382,15 @@ def _dc_of(ticket_no: str, dc_raw: str) -> str:
   if m:
     return m.group(1).upper()
   plain = (dc_raw or '').strip()
-  return _DC_ALIASES.get(plain, plain if 0 < len(plain) <= 8 else '')
+  if plain in _DC_ALIASES:
+    return _DC_ALIASES[plain]
+  # 平湖「位置」常把楼宇别名夹进更长的地点串（如 `Z楼M2模组冷冻站`）。
+  # 只按「X楼」形态做包含匹配；裸字母 Y/Z/W 太宽（任意文本都能命中）不参与。
+  upper = plain.upper()
+  for alias in ('Y楼', 'Z楼', 'W楼'):
+    if alias in upper:
+      return _DC_ALIASES[alias]
+  return plain if 0 < len(plain) <= 8 else ''
 
 
 def change_type(level_raw: str) -> str:
@@ -350,10 +410,12 @@ def change_type(level_raw: str) -> str:
 def parse_message(text: str, create_time: int, park: str = '', sender: str = '') -> dict | None:
   """一条群消息 → 变更事件 dict；不是变更通知返回 None。"""
   norm = normalize_text(text)
+  is_correction = bool(_RE_CORRECTION.match(norm))
   fmt, header_title, status = detect_format(norm)
   if fmt not in _ENABLED_FORMATS:
     return None
-  fields, unknown = _extract_fields(norm)
+  # 「开始」通知里的裸 开始时间/结束时间 = 计划起止（现场常省「计划」二字）；在「取消」翻转前定。
+  fields, unknown = _extract_fields(norm, status == '进行中')
 
   ticket_no = fields.get('ticket', '')
   title = fields.get('title', '') or header_title
@@ -372,9 +434,16 @@ def parse_message(text: str, create_time: int, park: str = '', sender: str = '')
   contact = contact_names(fields.get('contact', '')) or \
             contact_names(fields.get('contact_fallback', ''))
 
+  dc = _dc_of(ticket_no, fields.get('dc', ''))
+  if not dc and fmt == 'part':
+    # `part` 正文常不带「地点」字段，园区代号写在头部地点里（`A2分部`→A2、`惠州A3分部`→A3）
+    hm = _RE_PART.search(norm)
+    dm = _DC_ANY.search((hm.group(1) if hm else '').upper())
+    dc = dm.group(1) if dm else ''
+
   return {
     'park': park,
-    'dc': _dc_of(ticket_no, fields.get('dc', '')),
+    'dc': dc,
     'title': title.strip(),
     'status': status,
     'type': change_type(level_raw),
@@ -394,5 +463,8 @@ def parse_message(text: str, create_time: int, park: str = '', sender: str = '')
     # 内部键：未识别的语义标签 + 归一后的原文，供 `extract.py` 模型兜底；
     # `build` 只读声明字段，这两个键不进任何输出列。
     'unknown': unknown,
+    # 内部键：以「更正：」开头 = 对上一条的更正，`build._pair_bucket` 据此顶替上一条
+    # 未完成的开始（错发日期/内容后重发）；不进任何输出列。
+    'is_correction': is_correction,
     '_text': norm,
   }

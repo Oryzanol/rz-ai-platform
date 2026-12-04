@@ -346,9 +346,7 @@ def test_compose_without_alarm():
   assert row['处理结果'] == ''
   assert row['完成时间'] == ''
   assert row['过程有无违规'] == '缺速报'
-  # 有名称就不重复放原文
-  assert row['速报内容'] == '' and row['首报内容'] == ''
-  assert len(row) == len(build.COLUMNS) == 22
+  assert len(row) == len(build.COLUMNS) == 20
 
 
 def _alarm(**kw):
@@ -379,7 +377,6 @@ def test_compose_with_alarm_and_order():
   assert row['事件进展'] == '已解除'
   assert row['处理结果'] == '已解除'
   assert row['过程有无违规'] == '无'
-  assert row['速报内容'] == '' and row['首报内容'] == ''
 
   # 有工单：原因/进展/完成时间/时长
   alarm = _alarm(order_no='WO1', order_status='2', process='电池老化',
@@ -467,11 +464,11 @@ def test_xlsx_row_height_follows_content():
   assert xlsx._wrapped_lines('短文本', 20) == 1
   assert xlsx._wrapped_lines('a\nb', 20) == 2
   assert xlsx._wrapped_lines('x' * 200, 20) == 11       # 容量 = 20 - 1
-  assert xlsx._row_height([('速报内容', 'x' * 1000)]) == 112.0   # 8 行封顶
+  assert xlsx._row_height([('事件名称', 'x' * 1000)]) == 112.0   # 8 行封顶
   assert xlsx._row_height([('序号', 1), ('日期', date(2026, 10, 12))]) == 17.5
 
   short = build._compose({'reports': [_report('sos', _T0)]}, None, {}, 1)
-  tall = dict(short, **{'速报内容': '速报正文' * 400})
+  tall = dict(short, **{'事件名称': '速报正文' * 400})
   with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'incident.xlsx'
     xlsx.write_workbook(path, [short, tall], [], _T0)
@@ -481,7 +478,7 @@ def test_xlsx_row_height_follows_content():
     assert short_h is not None and tall_h is not None
     assert short_h < tall_h <= 112.0
     # 列宽仍按 _WIDTHS，长文本列放宽过
-    assert ws.column_dimensions['U'].width == 56      # 速报内容
+    assert ws.column_dimensions['I'].width == 50      # 事件名称
 
 
 def _ts(*args):
@@ -595,12 +592,11 @@ def test_ewatch_report():
     ('sos', want, 3366.0, '')
   assert row['title'] == '华为'
 
-  # 无告警：事件名称/类型留空，速报原文进末两列
+  # 无告警：事件名称/类型留空
   entry = build._compose({'reports': [dict(row, cluster='廊坊')]}, None, {}, 1)
   assert entry['事件名称'] == '' and entry['事件类型'] == ''
-  assert entry['速报内容'] == _EWATCH and entry['首报内容'] == ''
   assert entry['地点'] == '廊坊'
-  assert len(entry) == len(build.COLUMNS) == 22
+  assert len(entry) == len(build.COLUMNS) == 20
 
 
 def test_ewatch_single_line_time():
@@ -627,7 +623,6 @@ def test_ewatch_single_line_time():
   entry = build._compose({'reports': [dict(row, cluster='廊坊')]}, None, {}, 1)
   assert entry['发生时间'] == rules.fmt_event_time(want)
   assert entry['速报时间'] == rules.fmt_event_time(want + 4020)
-  assert entry['速报内容'] == _EWATCH_SINGLE
 
 
 def test_extract_normalize_and_apply():
@@ -692,7 +687,7 @@ def test_build_rows_blank_occurred_when_unknown():
   assert row['发生时间'] == ''                  # 不写推测时刻
   assert row['速报时间'] == rules.fmt_event_time(create_s)
   assert row['过程有无违规'] == ''              # 发生时间不明 → 不判违规
-  assert len(row) == len(build.COLUMNS) == 22
+  assert len(row) == len(build.COLUMNS) == 20
 
 
 def test_card_report():
@@ -715,14 +710,13 @@ def test_card_report():
   )
   assert (row['kind'], row['event_time'], row['room_code']) == ('first', want, '')
 
-  # 无告警：名称取【事件概述】、地点取【影响范围】，不是退回园区名/原文列
+  # 无告警：名称取【事件概述】、地点取【影响范围】，不是退回园区名
   entry = build._compose({'reports': [dict(row, cluster='重庆')]}, None, {}, 1)
   assert entry['事件名称'] == '3F-B配电室-A1M1-3F-B配电室-UPS-B3U5-UPS正常模式-告警'
   assert entry['地点'] == '3F-B配电室'
-  assert entry['速报内容'] == '' and entry['首报内容'] == ''
   assert entry['首报时间'] == rules.fmt_event_time(_ts(2026, 10, 29, 3, 30, 0))
   assert entry['过程有无违规'] == '缺速报'
-  assert len(entry) == len(build.COLUMNS) == 22
+  assert len(entry) == len(build.COLUMNS) == 20
 
 
 _CARD_PROGRESS = '1.现场人员确认为UPS逆变器温度高告警'  # 只取最新一条追加描述
@@ -893,10 +887,10 @@ def test_markup_never_leaks():
   # 捕获点落在标签中间（`**】 <font …>`）也要剥干净
   assert build._clean_value("**】 <font color='grey'>现场已处理</font>") == '现场已处理'
 
-  # 整行 22 列都不许残留标记（不只「事件进展」「处理结果」两列）
+  # 整行 20 列都不许残留标记（不只「事件进展」「处理结果」两列）
   entry = build._compose({'reports': [_report('first', _T0 + 300, text=_MARKUP_A18)]},
                          None, {}, 1)
-  assert len(entry) == len(build.COLUMNS) == 22
+  assert len(entry) == len(build.COLUMNS) == 20
   for column, value in entry.items():
     if isinstance(value, str):
       assert '**' not in value and '<font' not in value and '</' not in value, (column, value)

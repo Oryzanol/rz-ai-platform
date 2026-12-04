@@ -13,11 +13,21 @@ from service.scheduled_task.change_notice.build import group_view
 _COLS = xlsx._GROUP_DETAIL_COLUMNS
 _NCOL = 1 + len(_COLS)
 
+# 固定列宽（px）。自适应布局下一条超长「维护事项」会吞掉整表宽度、把其余列挤成竖条，
+# 故显式给每列宽度 + `table-layout: fixed`：长文本只在自己列里换行，不影响其它列。
+_COL_WIDTHS = {
+  '数据中心': 66, '变更类型': 72, '维护事项': 320, '执行状态': 60,
+  '计划开始': 90, '计划结束': 90, '变更等级': 60, '现场负责人': 88,
+  '现场负责人等级': 88, '等级匹配': 60, '多人作业': 60,
+}
+_COL_TITLES = ('数据中心', *_COLS)
+
 _EXTRA_CSS = """
 h1.title { text-align: center; }
 div.meta { text-align: center; }
 div.empty { text-align: center; }
-table.grid { table-layout: auto; }
+table.grid { table-layout: fixed; width: 100%; }
+thead { display: table-header-group; }
 td { text-align: left; }
 th { text-align: left; }
 td.band { color: #ffffff; font-weight: 700; font-size: 13px; text-align: center;
@@ -37,8 +47,11 @@ def _tone(column: str, value) -> str:
 
 
 def _metrics(rows: list[dict]) -> tuple[int, int]:
+  # 页高按真实结构放宽（长文本行会换行、每个园区一条色带行）；render_table_png 的
+  # `_crop_bottom` 会裁掉底部多余空白，故宁大勿小，避免长文本行撑高后跨成多页。
   width = 1560
-  height = 200 + len(rows) * 46
+  bands = len(xlsx._group_by_park_dc(rows))
+  height = 200 + len(rows) * 60 + bands * 40 + 600
   return width, height
 
 
@@ -55,8 +68,12 @@ def build_html(rows: list[dict], title: str = '', period: str = '') -> str:
   parks = xlsx._group_by_park_dc(rows)
   order = sorted(parks, key=lambda p: (-sum(len(v) for v in parks[p].values()), p))
   parts.append('<table class="grid">')
-  parts.append('<tr><th>数据中心</th>'
-               + ''.join(f'<th>{_esc(c)}</th>' for c in _COLS) + '</tr>')
+  parts.append('<colgroup>'
+               + ''.join(f'<col style="width:{_COL_WIDTHS[c]}px">' for c in _COL_TITLES)
+               + '</colgroup>')
+  parts.append('<thead><tr><th>数据中心</th>'
+               + ''.join(f'<th>{_esc(c)}</th>' for c in _COLS) + '</tr></thead>')
+  parts.append('<tbody>')
 
   for idx, park in enumerate(order):
     dcs = parks[park]
@@ -75,6 +92,7 @@ def build_html(rows: list[dict], title: str = '', period: str = '') -> str:
           cells.append(f'<td style="{_tone(column, value)}">{_esc(value)}</td>')
         parts.append(f'<tr>{"".join(cells)}</tr>')
 
+  parts.append('</tbody>')
   parts.append('</table>')
   return '\n'.join(parts)
 

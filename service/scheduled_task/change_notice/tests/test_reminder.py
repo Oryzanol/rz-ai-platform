@@ -1,0 +1,167 @@
+"""变更超时提醒自检（纯 assert、不连库）：
+
+指纹稳定、延期取最晚计划结束、超时判定（已完成不提醒、宽限）、升级时间点
+（未确认 30 分）、固定文案、确认通知、缺值写「—」。"""
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from service.scheduled_task.change_notice import reminder
+
+_TZ = ZoneInfo('Asia/Shanghai')
+
+
+def _dt(hour, minute=0, day=20):
+  return datetime(2026, 11, day, hour, minute, tzinfo=_TZ)
+
+
+def _ev(**over):
+  base = {
+    'park': '廊坊', 'dc': 'A1', 'title': '更换UPS电池', 'status': '进行中',
+    'ticket_no': 'RZKJ-LF-A1-001', 'level_raw': '低风险',
+    'planned_start': _dt(9), 'planned_end': _dt(11),
+    'actual_start': None, 'actual_end': None,
+    'sender': '张三', 'msg_time': int(_dt(8).timestamp()),
+  }
+  base.update(over)
+  return base
+
+
+def assert_equal(actual, expected, label):
+  assert actual == expected, f'{label}: {actual!r} != {expected!r}'
+
+
+def test_fingerprint():
+  """同一工单 + 同一窗口 → 指纹/rid 稳定；换工单或换窗口就不同。"""
+  a = _ev()
+  b = _ev(title='别的描述', planned_end=_dt(13))  # 可变字段不影响指纹
+  assert_equal(reminder.event_fingerprint(a), reminder.event_fingerprint(b), '指纹稳定')
+  assert_equal(reminder.reminder_id(a), reminder.reminder_id(b), 'rid 稳定')
+
+  c = _ev(ticket_no='RZKJ-LF-A1-002')
+  assert reminder.reminder_id(a) != reminder.reminder_id(c), '换工单 rid 应不同'
+
+  d = _ev(planned_start=_dt(10))
+  assert reminder.reminder_id(a) != reminder.reminder_id(d), '换窗口 rid 应不同'
+
+  # 无工单：退回 adhoc 键
+  e = _ev(ticket_no='')
+  assert reminder.reminder_id(e) != reminder.reminder_id(a), '无工单走 adhoc 键'
+
+
+def test_latest_planned_end():
+  """同一 (工单, 窗口) 取最晚 planned_end（延期推后截止）。"""
+  a = _ev(planned_end=_dt(11))
+  b = _ev(planned_end=_dt(13))
+  c = _ev(ticket_no='RZKJ-LF-A1-002', planned_end=_dt(10))
+  latest = reminder.latest_planned_end([a, b, c])
+  key = (reminder.build._base_key(a), reminder.build._anchor(a))
+  assert_equal(latest[key], _dt(13), '取最晚')
+  assert_equal(len(latest), 2, '两个工单各一条')
+
+
+def test_is_overdue():
+  now = _dt(12)
+  assert reminder.is_overdue(_ev(), _dt(11), now, 0), '过了截止应超时'
+  assert not reminder.is_overdue(_ev(), _dt(13), now, 0), '未到截止不算'
+  assert not reminder.is_overdue(_ev(status='已完成'), _dt(9), now, 0), '已完成不提醒'
+  assert not reminder.is_overdue(_ev(status='已取消'), _dt(9), now, 0), '已取消不提醒'
+  assert not reminder.is_overdue(_ev(), None, now, 0), '无截止不提醒'
+  assert not reminder.is_overdue(_ev(), _dt(11), _dt(11, 30), 60), '宽限内不算'
+  assert reminder.is_overdue(_ev(), _dt(11), _dt(12, 1), 60), '超宽限算'
+
+
+def test_overdue_cap():
+  """超期上限：只提醒 1 天内到期的（默认 24h），历史超老单不再发；0＝不设上限。"""
+  now = _dt(12)
+  assert not reminder.overdue_exceeds_cap(_dt(11), now, 24), '1 小时内不超上限'
+  assert not reminder.overdue_exceeds_cap(_dt(11), _dt(22), 24), '11h 内不超上限'
+  assert reminder.overdue_exceeds_cap(_dt(11), _dt(12, 0, 21), 24), '超过 24h 判为过老'
+  assert reminder.overdue_exceeds_cap(_dt(11), _dt(12, 30), 1), '上限可调（1h）'
+  assert not reminder.overdue_exceeds_cap(_dt(11), _dt(12), 0), '0＝不设上限'
+  assert not reminder.overdue_exceeds_cap(None, now, 24), '无截止不算过老'
+  assert reminder.overdue_exceeds_cap(_dt(11), _dt(12, 0, 21), 24) is True, '默认读配置 24h'
+
+
+def test_escalation_due():
+  first = _dt(10)
+  assert not reminder.escalation_due(first, _dt(10, 29)), '未确认 29 分不升级'
+  assert reminder.escalation_due(first, _dt(10, 30)), '未确认 30 分升级'
+  assert not reminder.escalation_due(None, _dt(12)), '无首次提醒时间不升级'
+
+
+def test_render_change_text():
+  """固定 6 行；缺值写「—」；开始时间缺计划时回落实际开始；带「通知对象」。"""
+  text = reminder.render_change_text(_ev(), _dt(11))
+  lines = text.split('\n')
+  assert_equal(len(lines), 6, '六行')
+  assert_equal(lines[0], '地点：廊坊园区A1', '地点')
+  assert_equal(lines[1], '变更名称：更换UPS电池', '名称')
+  assert_equal(lines[2], '通知对象：张三（廊坊园区A1 变更报文发送者）', '通知对象')
+  assert_equal(lines[3], '变更计划开始时间：2026-11-20 09:00', '计划开始')
+  assert_equal(lines[4], '变更计划结束时间：2026-11-20 11:00', '计划结束')
+  assert lines[5].startswith('提醒：此次变更已超出变更计划结束时间'), '提醒行'
+
+  # 传 now：补「已超过…」问题行
+  text = reminder.render_change_text(_ev(), _dt(11), _dt(12))
+  assert '问题：已超过计划结束时间 1小时，仍未收到变更完成通知。' in text, '问题行'
+  assert text.rstrip().endswith('请发布延期通知或发送变更结束通知。'), '结尾动作'
+
+  # 缺计划开始时回落实际开始；名称/时间缺失写「—」
+  ev = _ev(title='', planned_start=None, actual_start=_dt(9, 30))
+  text = reminder.render_change_text(ev, None)
+  assert_equal(text.split('\n')[1], '变更名称：—', '名称缺值')
+  assert_equal(text.split('\n')[3], '变更计划开始时间：2026-11-20 09:30', '回落实际开始')
+  assert_equal(text.split('\n')[4], '变更计划结束时间：—', '截止缺值')
+
+
+def test_human_delta():
+  assert_equal(reminder._human_delta(90), '1分钟', '不足整分向下取整')
+  assert_equal(reminder._human_delta(3600), '1小时', '整小时')
+  assert_equal(reminder._human_delta(3720), '1小时2分钟', '小时+分钟')
+  assert_equal(reminder._human_delta(0), '0分钟', '零')
+
+
+def test_dm_copy():
+  """升级 DM 固定写「未点击『确认』」（只服务未确认记录）。"""
+  now = _dt(12, 30)
+  rec = {
+    'park': '廊坊', 'dc': 'A1', 'title': '更换UPS电池', 'sender_name': '张三',
+    'first_reminded_at': _dt(10).isoformat(),
+    'planned_start': _dt(9).isoformat(), 'planned_end': _dt(11).isoformat(),
+  }
+  up = reminder._escalation_dm(rec, now)
+  assert '通知对象：张三' in up, '通知对象'
+  assert '提醒卡片未点击「确认」' in up, '未确认文案'
+
+
+def test_render_confirm_notice():
+  """确认通知 = 原提醒要点 + 已确认与超时原因 + 确认时间（缺原因写「（未填写）」）。"""
+  rec = {
+    'park': '廊坊', 'dc': 'A1', 'title': '更换UPS电池', 'sender_name': '张三',
+    'planned_start': _dt(9).isoformat(), 'planned_end': _dt(11).isoformat(),
+  }
+  now = _dt(12, 30)
+  text = reminder.render_confirm_notice(rec, '现场处置难度大', now)
+  assert '通知对象：张三' in text, '通知对象'
+  assert '地点：廊坊园区A1' in text, '地点'
+  assert '已确认，超时原因：现场处置难度大' in text, '带原因'
+  assert '确认时间：2026-11-20 12:30' in text, '确认时间'
+  assert '已确认，超时原因：（未填写）' in reminder.render_confirm_notice(rec, '  ', now), '空原因'
+
+
+def main():
+  test_fingerprint()
+  test_latest_planned_end()
+  test_is_overdue()
+  test_overdue_cap()
+  test_escalation_due()
+  test_render_change_text()
+  test_human_delta()
+  test_dm_copy()
+  test_render_confirm_notice()
+  print('变更超时提醒自检通过')
+
+
+if __name__ == '__main__':
+  main()
