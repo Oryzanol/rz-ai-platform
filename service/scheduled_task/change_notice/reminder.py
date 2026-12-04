@@ -8,12 +8,14 @@
 1. 新超时：给**该事件的报文发送人**发一条**含超时原因输入框 + 「确认」按钮**的提醒卡片
    （正文含「通知对象」与「已超过…」）→ 落 Mongo 记录。发送人缺失、为机器人或私聊失败
    （如 230013 未进可用范围）时**回落提醒账号**，提醒不丢；发送失败本轮不建记录（下轮重试）。
-   提醒卡片同时**抄送** `CHANGE_REMINDER_CC_OPEN_IDS`（默认高钰洲）。
 2. 点「确认」：原因选填（空则记「（未填写）」）→ 记 ack + 超时原因，并**另发一条**
    「确认通知」给运营监控中心（`CHANGE_REMINDER_OPS_OPEN_ID`）。见 `service.feishu.channel._on_card_action`。
 3. 已有记录仍未确认 → 首次提醒后 `NO_ACK` 分钟升级一次（DM）给运营监控中心，之后交人工。
    **不再有「已确认后 N 分钟」升级**。
 4. 事件在本轮窗口内已完成/已取消 → 置记录为已解决，不再升级。
+
+**三类消息（首次提醒 / 升级提醒 / 确认通知）都抄送** `CHANGE_REMINDER_CC_OPEN_IDS`
+（`_send_cc`；与主收件人相同的账号跳过，单个失败只告警、不影响主流程）。
 
 扫描**不走 `workflow.collect_events`**（那是按天快照，滚动窗口会污染页面数据），
 直接用 `_parse_rows` + `extract.enrich` + `build.build_events` 现算。
@@ -384,7 +386,7 @@ def _ops_open_id() -> str:
 
 
 def _cc_open_ids() -> list[str]:
-  """首次提醒的抄送账号（逗号/空白分隔、保序去重、只留 `ou_` 开头的 open_id）。"""
+  """所有提醒消息（首次/升级/确认）的抄送账号（逗号/空白分隔、保序去重、只留 `ou_` 开头的 open_id）。"""
   raw = getattr(settings, 'CHANGE_REMINDER_CC_OPEN_IDS', '') or ''
   ids: list[str] = []
   for part in raw.replace(',', ' ').split():
@@ -411,6 +413,20 @@ async def _send_notice(open_id: str, title: str, text: str, template: str):
 
 async def _send_alert_dm(open_id: str, text: str):
   return await _send_notice(open_id, '变更超时·升级提醒（待人工处理）', text, 'orange')
+
+
+async def _send_cc(rid: str, send, target: str) -> None:
+  """把同一条消息抄送给 CC 账号；与主收件人相同的跳过，单个失败只告警。
+
+  `send` 是接收 open_id 的协程闭包（各消息自行绑定正文）。失败不外抛、不影响主流程。
+  """
+  for cc in _cc_open_ids():
+    if cc == target:
+      continue
+    try:
+      await send(cc)
+    except Exception:
+      logger.warning('[ChangeReminder] 抄送发送失败 rid=%s cc=%s', rid, cc)
 
 
 # ---------------- 扫描 ----------------
@@ -505,13 +521,7 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
     summary['created'] += 1
 
     # 抄送固定账号：同一张卡片，逐个独立发送；失败只告警，不影响提醒本身。
-    for cc in _cc_open_ids():
-      if cc == target:
-        continue
-      try:
-        await _send_reminder_card(cc, ev, deadline, rid, now)
-      except Exception:
-        logger.warning('[ChangeReminder] 抄送发送失败 rid=%s cc=%s', rid, cc)
+    await _send_cc(rid, lambda cc: _send_reminder_card(cc, ev, deadline, rid, now), target)
 
   if dry_run:
     return summary
@@ -522,14 +532,18 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
     if not escalation_due(_parse_iso(rec.get('first_reminded_at')), now):
       continue
     rid = rec.get('_id')
+    ops = _ops_open_id()
+    text = _escalation_dm(rec, now)
     try:
-      ok = await _send_alert_dm(_ops_open_id(), _escalation_dm(rec, now))
+      ok = await _send_alert_dm(ops, text)
     except Exception:
       logger.exception('[ChangeReminder] 升级 DM 发送失败 rid=%s', rid)
       ok = None
     if ok:
       await _mark_escalated(rid, now)
       summary['escalated'] += 1
+      # 升级同样抄送固定账号（与主收件人相同则跳过）。
+      await _send_cc(rid, lambda cc: _send_alert_dm(cc, text), ops)
 
   return summary
 
@@ -550,11 +564,15 @@ async def record_confirm(reminder_id_value: str, open_id: str, reason: str) -> N
                 reminder_id_value, bool(rec.get('resolved_at')), bool(rec.get('acked_at')))
     return
   await _mark_ack(reminder_id_value, open_id, now, reason)
+  ops = _ops_open_id()
+  text = render_confirm_notice(rec, reason, now)
   try:
-    await _send_notice(_ops_open_id(), '变更超时·确认通知',
-                       render_confirm_notice(rec, reason, now), 'green')
+    await _send_notice(ops, '变更超时·确认通知', text, 'green')
   except Exception:
     logger.exception('[ChangeReminder] 确认通知发送失败 rid=%s', reminder_id_value)
+  # 确认通知同样抄送固定账号。ack 已落库、无重试，抄送兼作备份投递，故无论主投递成败都发。
+  await _send_cc(reminder_id_value,
+                 lambda cc: _send_notice(cc, '变更超时·确认通知', text, 'green'), ops)
 
 
 # ---------------- 后台循环 ----------------

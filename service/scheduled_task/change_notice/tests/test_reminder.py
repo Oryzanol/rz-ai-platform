@@ -3,6 +3,7 @@
 指纹稳定、延期取最晚计划结束、超时判定（已完成不提醒、宽限）、升级时间点
 （未确认 30 分）、固定文案、确认通知、缺值写「—」。"""
 
+import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -202,6 +203,31 @@ def test_ops_open_id():
     reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID = old
 
 
+def test_send_cc():
+  """抄送：跳过主收件人、单个失败不中断不外抛、空配置一次不调。"""
+  async def _run(raw, target='ou_a', fail=()):
+    old = reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS
+    reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = raw
+    sent = []
+
+    async def send(cc):
+      if cc in fail:
+        raise RuntimeError('boom')
+      sent.append(cc)
+
+    try:
+      await reminder._send_cc('rid', send, target)
+    finally:
+      reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = old
+    return sent
+
+  assert_equal(asyncio.run(_run('ou_a, ou_b')), ['ou_b'], '跳过主收件人')
+  assert_equal(asyncio.run(_run('ou_a ou_b', target='ou_x')), ['ou_a', 'ou_b'], '无重合全发')
+  assert_equal(asyncio.run(_run('ou_a ou_b', target='', fail=('ou_a',))), ['ou_b'],
+               '单个失败不中断不外抛')
+  assert_equal(asyncio.run(_run('')), [], '空配置不抄送')
+
+
 def main():
   test_fingerprint()
   test_latest_planned_end()
@@ -216,6 +242,7 @@ def main():
   test_recipient()
   test_cc_open_ids()
   test_ops_open_id()
+  test_send_cc()
   print('变更超时提醒自检通过')
 
 
