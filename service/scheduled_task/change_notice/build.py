@@ -42,6 +42,7 @@ _REQUIRED_RANK = {'低风险变更': 1, '中风险变更': 2,
                   '高风险变更': 2, '临时新增紧急变更': 2}
 _LEVEL_RANK = {'初级': 1, '中级': 2, '高级': 3}
 _TEXT_FIELDS = ('dc', 'title', 'level_raw', 'ticket_no', 'reason', 'scope', 'contact', 'fmt')
+_SENDER_FIELDS = ('sender', 'sender_id', 'sender_id_type')
 _TIME_FIELDS = ('planned_start', 'planned_end', 'actual_start', 'actual_end')
 
 
@@ -104,6 +105,12 @@ def _merge(group: list[dict]) -> dict:
   group = sorted(group, key=lambda e: e.get('msg_time', 0))
   merged = dict(group[0])
   for key in _TEXT_FIELDS:
+    for ev in group:
+      if ev.get(key):
+        merged[key] = ev[key]
+        break
+  # 发送人身份（姓名/open_id/类型）同样按「首个非空」：最早那条缺姓名时可由后续通报补上。
+  for key in _SENDER_FIELDS:
     for ev in group:
       if ev.get(key):
         merged[key] = ev[key]

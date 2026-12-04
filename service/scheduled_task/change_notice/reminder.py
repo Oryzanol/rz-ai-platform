@@ -4,12 +4,14 @@
 同一 `(工单, 变更窗口)` 下各通知里**最晚**的 `planned_end`（延期通知会把它往后推，
 `build._merge` 用的是 `min`，合并后的 `planned_end` 不能直接用）。
 
-流程（每轮扫描一次性完成；**全部只发提醒账号私聊**，不再发群）：
-1. 新超时：给提醒账号（默认运营监控中心）发一条**含超时原因输入框 + 「确认」按钮**的
-   提醒卡片（正文含「通知对象」与「已超过…」）→ 落 Mongo 记录。发送失败本轮不建记录（下轮重试）。
-2. 点「确认」：原因**必填**——为空则报错、不记不发；非空则记 ack + 超时原因，并**另发一条**
-   「确认通知」给提醒账号（正文含原提醒要点与超时原因）。见 `service.feishu.channel._on_card_action`。
-3. 已有记录仍未确认 → 首次提醒后 `NO_ACK` 分钟升级一次（DM），之后交人工。
+流程（每轮扫描一次性完成；私聊，不发群）：
+1. 新超时：给**该事件的报文发送人**发一条**含超时原因输入框 + 「确认」按钮**的提醒卡片
+   （正文含「通知对象」与「已超过…」）→ 落 Mongo 记录。发送人缺失、为机器人或私聊失败
+   （如 230013 未进可用范围）时**回落提醒账号**，提醒不丢；发送失败本轮不建记录（下轮重试）。
+   提醒卡片同时**抄送** `CHANGE_REMINDER_CC_OPEN_IDS`（默认高钰洲）。
+2. 点「确认」：原因选填（空则记「（未填写）」）→ 记 ack + 超时原因，并**另发一条**
+   「确认通知」给运营监控中心（`CHANGE_REMINDER_OPS_OPEN_ID`）。见 `service.feishu.channel._on_card_action`。
+3. 已有记录仍未确认 → 首次提醒后 `NO_ACK` 分钟升级一次（DM）给运营监控中心，之后交人工。
    **不再有「已确认后 N 分钟」升级**。
 4. 事件在本轮窗口内已完成/已取消 → 置记录为已解决，不再升级。
 
@@ -113,9 +115,36 @@ def _val(value) -> str:
   return text or '—'
 
 
+def _sender_display(name, sender_id_type: str = '') -> str:
+  """发送者展示名：姓名非空原样；否则机器人写「机器人（自动发送）」；再否则「未知发送者」。
+
+  不写 open_id / app_id（内部标识不进用户可见文案）。
+  """
+  text = (str(name or '')).strip()
+  if text:
+    return text
+  if (sender_id_type or '').strip() == 'app_id':
+    return '机器人（自动发送）'
+  return '未知发送者'
+
+
 def _sender_label(ev: dict) -> str:
-  """发送者展示名：姓名未反查到（空）时写「未知发送者」，不写 open_id。"""
-  return (str(ev.get('sender') or '').strip()) or '未知发送者'
+  """事件的发送者展示名。"""
+  return _sender_display(ev.get('sender'), ev.get('sender_id_type', ''))
+
+
+def _is_open_id(sender_id, sender_id_type) -> bool:
+  """可私聊的人：类型是 open_id 且形如 `ou_…`（机器人 app_id 与空值都不算）。"""
+  return ((sender_id_type or '').strip() == 'open_id'
+          and str(sender_id or '').strip().startswith('ou_'))
+
+
+def _recipient_for(ev: dict) -> str:
+  """首次提醒的投递目标 open_id：可取时返回发送人，否则空串（调用方回落提醒账号）。"""
+  sender_id = ev.get('sender_id') or ''
+  if _is_open_id(sender_id, ev.get('sender_id_type')):
+    return sender_id.strip()
+  return ''
 
 
 def _fmt_dt(value) -> str:
@@ -166,7 +195,7 @@ def render_confirm_notice(rec: dict, reason: str, now: datetime) -> str:
   pend = _parse_iso(rec.get('planned_end'))
   reason_text = (reason or '').strip() or '（未填写）'
   return '\n'.join([
-    f"通知对象：{_val(rec.get('sender_name'))}",
+    f"通知对象：{_sender_display(rec.get('sender_name'), rec.get('sender_id_type', ''))}",
     f"地点：{rec.get('park', '')}园区{rec.get('dc', '')}",
     f"变更名称：{_val(rec.get('title'))}",
     f'变更计划开始时间：{_fmt_dt(pstart)}',
@@ -205,7 +234,7 @@ def _escalation_dm(rec: dict, now: datetime) -> str:
   pstart = _parse_iso(rec.get('planned_start'))
   pend = _parse_iso(rec.get('planned_end'))
   return '\n'.join([
-    f"通知对象：{_val(rec.get('sender_name'))}",
+    f"通知对象：{_sender_display(rec.get('sender_name'), rec.get('sender_id_type', ''))}",
     f"地点：{rec.get('park', '')}园区{rec.get('dc', '')}",
     f"变更名称：{_val(rec.get('title'))}",
     f'变更计划开始时间：{_fmt_dt(pstart)}',
@@ -254,7 +283,8 @@ def peek_state_sync(rid: str) -> dict | None:
       {'_id': rid},
       {'resolved_at': 1, 'acked_at': 1, 'resolved_reason': 1, 'state': 1,
        'overdue_reason': 1, 'park': 1, 'dc': 1, 'title': 1,
-       'planned_start': 1, 'planned_end': 1, 'actual_start': 1, 'sender_name': 1})
+       'planned_start': 1, 'planned_end': 1, 'actual_start': 1,
+       'sender_name': 1, 'sender_id': 1, 'sender_id_type': 1})
   except Exception as e:
     logger.warning('[ChangeReminder] 同步读提醒记录失败 rid=%s: %s', rid, e)
     return None
@@ -282,7 +312,9 @@ async def _create(rid: str, fingerprint: str, ev: dict, deadline,
     'planned_end': _iso(deadline),
     'actual_start': _iso(ev.get('actual_start')),
     'sender_name': ev.get('sender', ''),
-    'sender_id': '',
+    'sender_id': ev.get('sender_id') or '',
+    'sender_id_type': ev.get('sender_id_type') or '',
+    # 实际投递目标（报文发送人或回落的提醒账号），排查用。
     'remind_open_id': remind_open_id,
     'message_id': message_id or '',
     'first_reminded_at': _iso(now),
@@ -343,6 +375,23 @@ async def _mark_resolved(rid: str, reason: str, now: datetime) -> None:
 def _alert_open_id() -> str:
   return ((getattr(settings, 'CHANGE_REMINDER_ALERT_OPEN_ID', '') or '').strip()
           or _DEFAULT_ALERT_OPEN_ID)
+
+
+def _ops_open_id() -> str:
+  """确认通知 / 升级通知的接收账号；未配置时回落提醒账号（防通知无人收）。"""
+  value = (getattr(settings, 'CHANGE_REMINDER_OPS_OPEN_ID', '') or '').strip()
+  return value or _alert_open_id()
+
+
+def _cc_open_ids() -> list[str]:
+  """首次提醒的抄送账号（逗号/空白分隔、保序去重、只留 `ou_` 开头的 open_id）。"""
+  raw = getattr(settings, 'CHANGE_REMINDER_CC_OPEN_IDS', '') or ''
+  ids: list[str] = []
+  for part in raw.replace(',', ' ').split():
+    part = part.strip()
+    if part.startswith('ou_') and part not in ids:
+      ids.append(part)
+  return ids
 
 
 async def _send_reminder_card(open_id: str, ev: dict, deadline, rid: str, now: datetime):
@@ -431,18 +480,38 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
     if await _get(rid) is not None:
       continue  # 已在库，升级统一在下面处理
 
+    target = _recipient_for(ev) or alert_open_id
     try:
-      message_id = await _send_reminder_card(alert_open_id, ev, deadline, rid, now)
+      message_id = await _send_reminder_card(target, ev, deadline, rid, now)
     except Exception:
-      logger.exception('[ChangeReminder] 提醒卡片发送失败 rid=%s', rid)
+      logger.exception('[ChangeReminder] 提醒卡片发送失败 rid=%s target=%s', rid, target)
       message_id = None
+    if not message_id and target != alert_open_id:
+      # 发送人私聊失败（多为 230013 未进可用范围 / 外部用户未开启单聊）→ 回落提醒账号，提醒不能丢
+      logger.warning('[ChangeReminder] 发送给报文发送人失败，回落提醒账号 rid=%s target=%s',
+                     rid, target)
+      try:
+        message_id = await _send_reminder_card(alert_open_id, ev, deadline, rid, now)
+      except Exception:
+        logger.exception('[ChangeReminder] 回落提醒账号发送失败 rid=%s', rid)
+        message_id = None
+      target = alert_open_id
     if not message_id:
       summary['failed'] += 1
       continue
 
     await _create(rid, event_fingerprint(ev), ev, deadline,
-                  alert_open_id, message_id, now)
+                  target, message_id, now)
     summary['created'] += 1
+
+    # 抄送固定账号：同一张卡片，逐个独立发送；失败只告警，不影响提醒本身。
+    for cc in _cc_open_ids():
+      if cc == target:
+        continue
+      try:
+        await _send_reminder_card(cc, ev, deadline, rid, now)
+      except Exception:
+        logger.warning('[ChangeReminder] 抄送发送失败 rid=%s cc=%s', rid, cc)
 
   if dry_run:
     return summary
@@ -454,7 +523,7 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
       continue
     rid = rec.get('_id')
     try:
-      ok = await _send_alert_dm(alert_open_id, _escalation_dm(rec, now))
+      ok = await _send_alert_dm(_ops_open_id(), _escalation_dm(rec, now))
     except Exception:
       logger.exception('[ChangeReminder] 升级 DM 发送失败 rid=%s', rid)
       ok = None
@@ -482,7 +551,7 @@ async def record_confirm(reminder_id_value: str, open_id: str, reason: str) -> N
     return
   await _mark_ack(reminder_id_value, open_id, now, reason)
   try:
-    await _send_notice(_alert_open_id(), '变更超时·确认通知',
+    await _send_notice(_ops_open_id(), '变更超时·确认通知',
                        render_confirm_notice(rec, reason, now), 'green')
   except Exception:
     logger.exception('[ChangeReminder] 确认通知发送失败 rid=%s', reminder_id_value)

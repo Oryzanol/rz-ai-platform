@@ -300,6 +300,8 @@ def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> lis
       text, row.get('create_time') or 0, park=park,
       sender=(row.get('sender') or ''))
     if event:
+      event['sender_id'] = (row.get('sender_id') or '').strip()
+      event['sender_id_type'] = (row.get('sender_id_type') or '').strip()
       parsed.append(event)
   return parsed
 

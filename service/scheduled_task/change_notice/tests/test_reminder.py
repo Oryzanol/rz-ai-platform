@@ -149,6 +149,58 @@ def test_render_confirm_notice():
   assert '确认时间：2026-11-20 12:30' in text, '确认时间'
   assert '已确认，超时原因：（未填写）' in reminder.render_confirm_notice(rec, '  ', now), '空原因'
 
+  # 机器人发的变更：姓名空、类型 app_id → 「机器人（自动发送）」，不再写「通知对象：—」
+  bot = dict(rec, sender_name='', sender_id_type='app_id')
+  bot_text = reminder.render_confirm_notice(bot, '', now)
+  assert '通知对象：机器人（自动发送）' in bot_text, '机器人通知对象'
+  assert '通知对象：—' not in bot_text, '不出现破折号'
+
+
+def test_sender_display():
+  assert_equal(reminder._sender_display('张三'), '张三', '有姓名用姓名')
+  assert_equal(reminder._sender_display('', 'app_id'), '机器人（自动发送）', '机器人')
+  assert_equal(reminder._sender_display('', 'open_id'), '未知发送者', '人但无姓名')
+  assert_equal(reminder._sender_display(None), '未知发送者', '空值')
+
+
+def test_recipient():
+  """只有「人 + open_id 形态」才作为投递目标；机器人/空值不取（回落提醒账号）。"""
+  assert_equal(reminder._recipient_for(
+    _ev(sender_id='ou_abc', sender_id_type='open_id')), 'ou_abc', '人')
+  assert_equal(reminder._recipient_for(
+    _ev(sender_id='cli_abc', sender_id_type='app_id')), '', '机器人不取')
+  assert_equal(reminder._recipient_for(
+    _ev(sender_id='', sender_id_type='open_id')), '', '空 id 不取')
+  assert_equal(reminder._recipient_for(
+    _ev(sender_id='cli_abc', sender_id_type='open_id')), '', '非 ou_ 不取')
+  assert_equal(reminder._recipient_for(_ev()), '', '缺字段不取')
+
+
+def test_cc_open_ids():
+  """逗号/空白分隔、保序去重、只留 ou_ 开头。"""
+  old = reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS
+  try:
+    reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = 'ou_a, ou_b ou_a'
+    assert_equal(reminder._cc_open_ids(), ['ou_a', 'ou_b'], '去重保序')
+    reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = 'ou_a cli_x on_x'
+    assert_equal(reminder._cc_open_ids(), ['ou_a'], '非 ou_ 丢弃')
+    reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = ''
+    assert_equal(reminder._cc_open_ids(), [], '空串不抄送')
+  finally:
+    reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = old
+
+
+def test_ops_open_id():
+  """运营监控中心账号：未配置时回落提醒账号（防通知无人收）。"""
+  old = reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID
+  try:
+    reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID = 'ou_ops'
+    assert_equal(reminder._ops_open_id(), 'ou_ops', '取配置值')
+    reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID = '  '
+    assert_equal(reminder._ops_open_id(), reminder._alert_open_id(), '空白回落提醒账号')
+  finally:
+    reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID = old
+
 
 def main():
   test_fingerprint()
@@ -160,6 +212,10 @@ def main():
   test_human_delta()
   test_dm_copy()
   test_render_confirm_notice()
+  test_sender_display()
+  test_recipient()
+  test_cc_open_ids()
+  test_ops_open_id()
   print('变更超时提醒自检通过')
 
 

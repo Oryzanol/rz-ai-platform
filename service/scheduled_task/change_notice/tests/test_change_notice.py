@@ -426,6 +426,45 @@ def test_merge_notice_keys():
   assert 'has_start' not in build.to_rows([merged2])[0], '内部键不进明细列'
 
 
+def test_sender_fields():
+  """发送人身份带出：`_parse_rows` 带上 open_id，`_merge` 按「首个非空」补齐。"""
+  from service.scheduled_task.change_notice import config, source, workflow
+
+  row = {
+    'chat_id': 'oc_hz_test', 'create_time': _T0, 'sender': '张三',
+    'sender_id': 'ou_abc', 'sender_id_type': 'open_id',
+    'text': _PLAIN_START, 'raw': {'msg_type': 'text'},
+  }
+
+  orig_map = config.park_chat_map
+  orig_load = source.load_messages
+  orig_ready = workflow._schema_ready
+  config.park_chat_map = lambda parks=None: {'惠州': 'oc_hz_test'}
+  source.load_messages = lambda start_s, end_s, chat_ids=None: [row]
+  workflow._schema_ready = True  # 跳过建表 DDL，避免连库
+  try:
+    parsed = workflow._parse_rows(0, 1, ['惠州'])
+  finally:
+    config.park_chat_map = orig_map
+    source.load_messages = orig_load
+    workflow._schema_ready = orig_ready
+
+  assert_equal(len(parsed), 1, '解析出一条事件')
+  assert_equal(parsed[0]['sender_id'], 'ou_abc', '带出 open_id')
+  assert_equal(parsed[0]['sender_id_type'], 'open_id', '带出类型')
+
+  # _merge：同一工单同一窗口两条通报，首条无发送人、次条有 → 合并后取次条的
+  anchor = datetime(2026, 11, 20, 9, 0, tzinfo=_TZ)
+  first = {'park': '廊坊', 'ticket_no': 'T1', 'msg_time': 1000, 'status': '进行中',
+           'planned_start': anchor, 'sender': '', 'sender_id': '', 'sender_id_type': ''}
+  second = {'park': '廊坊', 'ticket_no': 'T1', 'msg_time': 2000, 'status': '进行中',
+            'planned_start': anchor, 'sender': '李四',
+            'sender_id': 'ou_lisi', 'sender_id_type': 'open_id'}
+  merged = build.build_events([first, second])[0]
+  assert_equal(merged['sender'], '李四', '合并后取到后补的姓名')
+  assert_equal(merged['sender_id'], 'ou_lisi', '合并后取到 open_id')
+
+
 def test_repair_format():
   """repair（惠州维修变更）：2026-12-02 起纳入统计，按工单号 + 计划窗口配成一条。"""
   start = parse.parse_message(_REPAIR, _T0, park='惠州')
@@ -969,6 +1008,7 @@ def main():
   test_pairing_split_by_window()
   test_correction_supersedes()
   test_merge_notice_keys()
+  test_sender_fields()
   test_rows_and_overview()
   test_time_parse()
   test_source_table()

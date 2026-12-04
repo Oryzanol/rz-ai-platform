@@ -621,14 +621,19 @@ class Settings(BaseSettings):
   CHANGE_FORECAST_DAYS: int = 7
 
   # ==================== 日常运维：变更超时未完成提醒 ====================
-  # 变更已过计划结束时间仍未收到「变更完成」通知 → 给提醒账号私聊发一条带**超时原因输入框（选填）+
-  # 「确认」按钮**的提醒卡片；点确认（原因可留空，空则记「（未填写）」）→ 记录并另发「确认通知」；
-  # 未确认到点升级一次（无「已确认」升级）。**只发提醒账号私聊，不发任何群，绝不触达真实报文发送者**。
+  # 变更已过计划结束时间仍未收到「变更完成」通知 → 给**报文发送人**私聊发一条带**超时原因输入框
+  # （选填）+「确认」按钮**的提醒卡片（发送人缺失/机器人/私聊失败则回落提醒账号），并抄送
+  # `CHANGE_REMINDER_CC_OPEN_IDS`；点确认（原因可留空，空则记「（未填写）」）→ 记录并另发
+  # 「确认通知」给运营监控中心；未确认到点升级一次给运营监控中心（无「已确认」升级）。**不发任何群**。
   CHANGE_REMINDER_ENABLED: bool = False
   # 已废弃：不再往群里发提醒，仅保留配置项避免改动引用的默认值。
   CHANGE_REMINDER_CHAT_ID: str = ''
-  # 提醒账号（open_id）：接收超时提醒卡片、升级 DM 与确认通知。默认运营监控中心。
+  # 提醒账号（open_id）：首次提醒的**回落**目标（发送人缺失/机器人/私聊失败时）。默认运营监控中心。
   CHANGE_REMINDER_ALERT_OPEN_ID: str = 'ou_0abbbdaf28af98fcaa900b486803d364'
+  # 首次提醒的抄送账号（open_id，逗号/空白分隔）；默认高钰洲。空 = 不抄送。
+  CHANGE_REMINDER_CC_OPEN_IDS: str = 'ou_e00fdf42afd4d1698dc8fafa08df4de9'
+  # 确认通知 / 升级通知的接收账号（open_id）；默认润泽运营监控中心。空则回落到提醒账号。
+  CHANGE_REMINDER_OPS_OPEN_ID: str = 'ou_7b5a53c61f60811c6a7ecd4ee3d05b73'
   # 后台扫描间隔（秒），默认 10 分钟。
   CHANGE_REMINDER_SCAN_INTERVAL_SECONDS: int = 600
   # 扫描回看窗口（小时）：只看最近 N 小时内的变更事件（完成检测也在此窗口内）。
@@ -744,8 +749,8 @@ class Settings(BaseSettings):
   # ==================== 培训系统取数认证 ====================
   TRAINING_BASE_URL: str = 'https://api.ddbes.com'
   TRAINING_API_TOKEN: str = ''  # 可选初始令牌；失效后使用下方账号重新登录
-  TRAINING_USERNAME: str = ''  # 留空时与密码一起复用MGMT服务账号
-  TRAINING_PASSWORD: str = ''
+  TRAINING_USERNAME: str = '18631911592'  # 留空时与密码一起复用MGMT服务账号
+  TRAINING_PASSWORD: str = '666666'
   TRAINING_TIMEOUT: int = 30
   TRAINING_REPORT_ENABLED: bool = True
   TRAINING_SCOPE_ID: str = 'nationwide'
