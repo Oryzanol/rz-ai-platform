@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { CalendarClock, Download, Filter, Loader2, RefreshCw } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
+import { BoardHeader } from '@/components/board-header';
 import { RecordsTable } from '@/components/RecordsTable';
 import { FilterSelect, type Opt } from '@/components/filter-select';
 import { Card } from '@/components/ui/card';
@@ -101,6 +103,7 @@ function DistributionCard({ title, order, tones, counts, loading }: {
 }
 
 export default function ChangeNoticePage() {
+  const navigate = useNavigate();
   const [date, setDate] = useState(today);
   const [park, setPark] = useState('');
   const [overview, setOverview] = useState<ChangeNoticeOverview | null>(null);
@@ -197,6 +200,13 @@ export default function ChangeNoticePage() {
       title="变更统计"
       description="园区日常运维群里的变更通知（只统计人发的消息，机器人卡片不计），按自然日汇总各园区 × 数据中心的变更类型、维护事项、执行状态，并核对现场负责人等级是否满足变更等级要求"
     >
+      <BoardHeader
+        onBack={() => navigate('/ops')}
+        crumbs={[
+          { label: '日常运维', onClick: () => navigate('/ops') },
+          { label: '变更统计' },
+        ]}
+      />
       <div className="space-y-4">
         {/* Hero 摘要 */}
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">

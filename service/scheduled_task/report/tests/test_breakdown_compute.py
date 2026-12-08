@@ -7,8 +7,8 @@
 1. **"最多的那个"不能按编码位置取**：样本里 `breakDownLevel` 最多的是 **3级**（既非最小 2 级
    也非最大 4 级）；`breakdownEquipmentType` 最多的是 **冷水机组**（不是列表首项 UPS蓄电池）。
    用位置下标取就会错（2026-10-15 事件报告踩过同名事故）。
-2. **`faultHandlingTime` 是毫秒** → 要换算成分钟再分箱/分位；`>1 天` 用 1440 分钟为界
-   （样本里正好放一条 1440 做边界，它**不**计入 >1 天）。
+2. **`faultHandlingTime` 是毫秒** → 要换算成分钟再分箱/分位；`超时` 用 360 分钟（6 小时）
+   为界（严格大于，样本里 1440、2000 两条计入，其余不计入）。
 3. **重复＝设备类型 @ 发生地点**（故障名几乎不重名，按名称聚类会永远为空）。
 4. **`checkEndApprove` 允许为空** → 验收时长整列不可得时要降级，不崩、不编。
 5. **确定性**：同一份输入跑两次，结果必须逐字节一致。
@@ -89,21 +89,36 @@ def test_equipment_and_pareto():
 
 
 def test_fault_duration():
-  """`faultHandlingTime`（毫秒）→ 分钟分位/分箱；`>1 天` 用 1440 分钟严格大于。"""
+  """`faultHandlingTime`（毫秒）→ 分钟分位/分箱；超时用 360 分钟（6 小时）严格大于。"""
   s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
   a = s['accept']
   assert a['valid'] == 8 and a['rows'] == 8, a
   assert a['p50'] == 25.0, a           # [5,10,15,20,30,45,1440,2000] 的中位数
   assert a['max'] == 2000.0, a
   assert sum(a['hist']['counts']) == 8, a['hist']
-  # 边界：1440 分钟（正好 1 天）不计入 >1 天
-  assert (a['over_1d_n'], a['over_1d_rate']) == (1, 12.5), a
+  # 超时＝处理时长 > 360 分钟：1440、2000 两条计入
+  assert (a['over_6h_n'], a['over_6h_rate']) == (2, 25.0), a
   # 不足 1 小时按分钟显示（2026-10-29 起 >60 分钟才换算成小时）
   assert a['readable']['p50'] == '25 分钟', a['readable']
   # 验收时长单独解析（样本里全部为空 → 不可得），不影响处理时长
   assert a['approve_valid'] == 0 and a['approve_p50'] is None, a
   # 按级别分组只含有时长的级别
   assert set(a['by_level']) == {'2级', '3级', '4级'}, a['by_level']
+
+
+def test_overdue_block():
+  """超时清单：阈值 360、按时长降序，severe 是 all 的前 5 条，时间转北京时间。"""
+  s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
+  od = s['overdue']
+  assert od['threshold_min'] == 360 and od['n'] == 2, od
+  assert od['base'] == 8 and od['rate'] == 25.0, od
+  assert od['all_count'] == 2, od
+  assert [r['ticketNo'] for r in od['all']] == ['T-5', 'T-7'], od['all']
+  assert od['severe'] == od['all'][:5], od['severe']
+  top = od['all'][0]
+  assert top['minutes'] == 2000.0 and top['level'] == '4级', top
+  assert top['occurred'] == '2026-10-05 12:00', top     # occurrenceTime 毫秒 → 北京时间
+  assert top['readable'] and top['equipmentType'] == '冷却塔', top
 
 
 def test_repeat_by_equipment_site():
@@ -284,14 +299,6 @@ def test_equipment_scatter():
   assert compute_stats(df, pd.DataFrame(), _WINDOW)['equipment']['scatter'] == []
 
 
-def test_park_duration_compare():
-  """各园区「处理 vs 验收」P50：验收未回填时只给处理时长（None），不崩不编（第 8 章对比柱）。"""
-  s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
-  cmp = s['accept']['compare']
-  assert [(r['园区'], r['单数'], r['处理P50'], r['验收P50']) for r in cmp] == [
-    ('A园区', 4, 25.0, None), ('B园区', 4, 727.5, None)], cmp
-
-
 def test_existing_risk():
   """现存风险清单（第 10 章）：未关闭 / 长时间未处理 / 重复故障，各带代表工单。"""
   s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
@@ -315,7 +322,7 @@ def test_scorecard_dimensions_and_meanings():
   assert all(0 <= v <= 100 for v in sc['cur'] + sc['prev']), sc
   assert all(r['含义'].strip() for r in sc['rows']), sc
   q = s['quality']
-  assert sc['cur'][1] == round(100 - q['over_1d_rate'], 1), sc
+  assert sc['cur'][1] == round(100 - q['over_6h_rate'], 1), sc
   assert sc['cur'][2] == round(0.6 * q['closed_rate'] + 0.4 * (100 - q['reject_rate']), 1), sc
   assert sc['cur'][3] == round(100 - q['repeat_rate'], 1), sc
   assert sc['cur'][4] == round(100 - s['risk']['high_open_n'] / s['total'] * 100, 1), sc

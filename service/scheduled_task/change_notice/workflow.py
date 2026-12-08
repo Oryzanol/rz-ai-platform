@@ -2,8 +2,10 @@
 
 窗口＝**当天**（`Asia/Shanghai` 00:00 ~ 运行时刻，按消息 `create_time` 归属）。
 定时预设 18:10 跑时即「当天截至 18:10」；当天更晚的消息次日那轮不再回头统计。
-**人与机器人发的变更通知都统计**（2026-12-02 口径）：WS 入库与回补都不再按发送方丢弃，
-读取层也不限 `sender_id_type`；机器人噪声由 `parse.parse_message` 返回 None 自然丢弃。
+**只统计交互卡片**（`msg_type='interactive'`，2026-12-08 口径）：手发的纯文本报文不再进统计
+（`_parse_rows` 只放行 interactive）；卡片正文取 WS 实时入库的完整 `text`（`_walk_texts` 抽取，
+无需再拼 `user_dsl`）。拉取回补**不回写交互卡片**（`message.list` 对卡片只给占位符，会冲掉
+WS 完整正文，见 `sync_window`）。另排除「**交接班助手**」发的交接班卡片（非变更统计）。
 
 落库与产物路径对齐事件统计表 / 不合规检查：`finish_run` 必写
 status/artifact_urls/error/duration_ms；产物落 `{DATA_DIR}/{thread_id}/{dataset_id}/`，
@@ -15,7 +17,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from config.redis_conn import redis_manager
@@ -32,6 +34,9 @@ from service.scheduled_task.incident_stats import feishu, schema
 logger = logging.getLogger(__name__)
 
 _TZ = ZoneInfo('Asia/Shanghai')
+# 卡片口径从 2026-12-08 00:00（北京时间）起生效；此前的历史日仍按**旧口径**（文本+卡片都算）
+# 统计，口径切换不回头改写历史（见 `_parse_rows`）。
+CARD_ONLY_FROM_S = int(datetime(2026, 12, 8, tzinfo=_TZ).timestamp())
 _ARTIFACT_PREFIX = '/api/v1/chat/agent/artifacts/'
 
 # 建表 DDL 进程内只跑一次（原先每次请求都执行 CREATE TABLE/INDEX，两个并发请求还会等锁）
@@ -67,19 +72,21 @@ def file_name(window: dict) -> str:
 
 
 def _human_only(rows: list[dict]) -> list[dict]:
-  """已停用，保留备查：2026-12-02 起机器人与人发的变更通知都统计，回补不再调此过滤。"""
+  """已停用，保留备查：2026-12-08 起只统计交互卡片（回补按卡片类型过滤，见 `sync_window`），
+  不再按发送方（`sender_id_type == 'app_id'`）过滤。"""
   return [r for r in rows if (r.get('sender_id_type') or '') != 'app_id']
 
 
-# 已停用，保留备查：自 2026-12-02 起只统计真人文本、交互卡片一律跳过（见 `_parse_rows`）。
-# 原先只对佛山/惠州合成卡片正文再解析，其它园区卡片正文取不到就跳过。
+# 已停用，保留备查：2026-12-08 起改为统计交互卡片，卡片正文直接用 WS 实时入库的完整 `text`
+# （`_walk_texts` 抽取），`_card_text` 的 `user_dsl` 拼装路径只属拉取侧、已不参与统计。
 _CARD_PARKS = frozenset({'佛山', '惠州'})
 
 
 def _card_text(raw: dict) -> str:
   """交互卡片 → `标题\\n正文`（正文按 `\\n` 拼接各 element 文本）；取不到返回 ''。
 
-  已停用，保留备查：统计链自 2026-12-02 起跳过所有交互卡片，本函数不再被调用。
+  已停用，保留备查：统计链读 WS 实时入库的完整 `text` 即可，本函数（拉取侧 `user_dsl` 形态）
+  不再被调用。
 
   存储形态 `raw = {"body": "<JSON字符串>", "msg_type": "interactive"}`，
   `body = {"title", "user_dsl", ...}`，`user_dsl` 再一层 JSON，正文在
@@ -113,7 +120,13 @@ def _card_text(raw: dict) -> str:
 
 
 async def sync_window(start_s: int, end_s: int, parks: list[str] | None = None) -> dict:
-  """按 `CHANGE_NOTICE_FEISHU_PARK_CHATS` 回补窗口内群消息（只入库，不做告警匹配）。"""
+  """按 `CHANGE_NOTICE_FEISHU_PARK_CHATS` 回补窗口内群消息（只入库，不做告警匹配）。
+
+  **交互卡片不走回补**：`message.list` 对 `msg_type='interactive'` 只给占位符
+  （`请升级至最新版本客户端`），而 `_UPSERT_SQL` 冲突即 `text = EXCLUDED.text`
+  无条件覆盖 → 会把 WS 已写入的完整卡片正文冲成占位符、统计随即塌缩。卡片只靠 WS 实时入库，
+  这里把 interactive 行滤掉再存；纯文本报文照旧回补。
+  """
   mapping = config.park_chat_map(parks)
   # 实时入库关闭时表可能还没建（三条入口都经这里兜底）；建表进程内只跑一次
   await asyncio.to_thread(_ensure_schema)
@@ -125,11 +138,31 @@ async def sync_window(start_s: int, end_s: int, parks: list[str] | None = None) 
       for message_id in recalled:
         change_source.delete_report(chat_id, message_id)
       recalled_n += len(recalled)
+      # 滤掉交互卡片，避免拉取侧占位符覆盖 WS 完整正文（卡片只靠 WS 实时入库）
+      rows = [r for r in rows
+              if not (isinstance(r.get('raw'), dict)
+                      and r['raw'].get('msg_type') == 'interactive')]
       saved += change_source.save_reports(rows)
     except Exception as e:  # 单群失败不拖垮其余园区
       logger.warning('[ChangeNotice] 同步群消息失败 park=%s chat=%s: %s', park, chat_id, e)
       failed.append(park)
   return {'saved': saved, 'recalled': recalled_n, 'failed': failed}
+
+
+async def resync_recent(hours: int | None = None) -> dict:
+  """操作前主动刷新：把最近 N 小时（默认 `CHANGE_NOTICE_RESYNC_HOURS`=6）的群消息按
+  **当前正文**重拉入库（`_UPSERT_SQL` 冲突即更新 text）。
+
+  飞书消息可被**原地编辑**（改日期等），我们只在 WS 发送时刻入库过一次；编辑后库里还是
+  旧正文，提醒/统计都会按旧文本判。只在「真要发提醒 / 真出表」时调用即可——变更群量本就低，
+  6h 窗口通常个位数到几十条，1~2 页 `message.list`，不构成持续压力。返回同 `sync_window`。
+  """
+  span = int(hours if hours is not None
+             else (getattr(settings, 'CHANGE_NOTICE_RESYNC_HOURS', 6) or 6))
+  now = datetime.now(_TZ)
+  end_s = int(now.timestamp())
+  start_s = int((now - timedelta(hours=max(1, span))).timestamp())
+  return await sync_window(start_s, end_s)
 
 
 def _ensure_schema() -> None:
@@ -149,11 +182,12 @@ def _parks_key(parks: list[str] | None) -> str:
   return '|'.join(names) if names else 'all'
 
 
-def _events_key(day: str, parks: list[str] | None, count: int, max_id: int) -> str:
-  """缓存键带数据水位与快照版本：新消息入库 / 撤回删行 / 解析口径换代都会让键变化
-  → 下次必重算（历史日水位不再变，靠版本号让旧解析立即失效）。"""
+def _events_key(day: str, parks: list[str] | None, count: int, max_id: int,
+                fp: str = '') -> str:
+  """缓存键带数据水位、正文指纹与快照版本：新消息入库 / 撤回删行 / 解析口径换代 /
+  **消息被原地编辑**（count/max_id 不变、正文变 → fp 变）都会让键变化 → 下次必重算。"""
   return (f'{_EVENTS_PREFIX}{day}:{_parks_key(parks)}:'
-          f'{store.SNAPSHOT_VERSION}:{count}:{max_id}')
+          f'{store.SNAPSHOT_VERSION}:{count}:{max_id}:{fp}')
 
 
 def _cache_ttl() -> int:
@@ -251,9 +285,9 @@ async def _background_refresh(marker: str, day: str, parks_key: str,
   """后台重算并落缓存/快照。抢不到锁（别人在算 / Redis 不可用）直接放弃；全程只记日志。"""
   try:
     # 重取一次水位：后台算的这段时间可能又进了新消息，按最新水位落库才对得上
-    count, max_id = await asyncio.to_thread(
+    count, max_id, fp = await asyncio.to_thread(
       change_source.message_stats, start_s, end_s, chat_ids)
-    key = _events_key(day, parks, count, max_id)
+    key = _events_key(day, parks, count, max_id, fp)
   except Exception as e:
     logger.warning('[ChangeNotice] 后台重算取水位失败 day=%s: %s', day, e)
     return
@@ -265,7 +299,7 @@ async def _background_refresh(marker: str, day: str, parks_key: str,
   try:
     events = await _compute(start_s, end_s, parks)
     _cache_put(key, events)
-    await store.save(day, parks_key, count, max_id, events)
+    await store.save(day, parks_key, count, max_id, fp, events)
     logger.info('[ChangeNotice] 后台重算完成 day=%s count=%s rows=%s',
                 day, count, len(events))
   except Exception:
@@ -274,13 +308,45 @@ async def _background_refresh(marker: str, day: str, parks_key: str,
     _lock_release(key, token)
 
 
-def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> list[dict]:
-  """读库 → 确定性解析（同步；不调模型、不配对）。**只统计真人文本报文**。
+def _is_handover_card(row: dict, text: str) -> bool:
+  """「交接班助手」发的交接班卡片（固定发件人，或标题/正文首行含「交接班」）。
 
-  运营监控中心会把每条工程师文本再渲染成一张交互卡片（`msg_type='interactive'`，正文只在
-  `raw.body.user_dsl`，`text` 只有占位符 `请升级至最新版本客户端`）——那是重复，一律跳过，
-  只解析 `text` 报文（各园区 `lf`/`bracket`/`plain`/`repair`/`part`/`ph`）。占位卡片若漏进
-  解析还会被 `_RE_PART` 命成「无单号/无时间的幽灵行」，故必须在 parse 之前跳过。
+  WS 机器人卡片的 `sender` 姓名可能为空（`_sender_name` 取不到 open_id 姓名），故除固定姓名
+  「交接班助手」外，再用内容标记兜底：标题（`_title` 取首个【】或前 40 字）或正文首行含
+  「交接班」。变更卡片首行恒为 `【地点】-变更…`，不会误伤。
+  """
+  if '交接班助手' in (row.get('sender') or ''):
+    return True
+  if '交接班' in (row.get('title') or ''):
+    return True
+  return '交接班' in text.split('\n', 1)[0]
+
+
+def _is_empty_event(event: dict) -> bool:
+  """只剩头/占位符的空卡片：工单号、标题、计划与实际起止全空 → 无身份，丢弃。
+
+  典型是历史 `message.list` 占位符残留（`【A2分部】-变更结束通知\\n请升级至最新版本客户端`）：
+  `part` 头部能取到 `dc` 且状态为已完成，但无单号/标题/时间，若留下即成幽灵行。
+  `dc` 不计入身份判据（每个 `part`/`card` 头部都自带地点，单凭它区分不出真事件）。
+  """
+  return not any((
+    event.get('ticket_no'), event.get('title'),
+    event.get('planned_start'), event.get('planned_end'),
+    event.get('actual_start'), event.get('actual_end'),
+  ))
+
+
+def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> list[dict]:
+  """读库 → 确定性解析（同步；不调模型、不配对）。口径按**每条消息的归属日**分流。
+
+  - **2026-12-08 及以后**（`create_time >= CARD_ONLY_FROM_S`）：**只统计交互卡片**
+    （`msg_type='interactive'`）——手发的纯文本报文（`lf`/`bracket`/`plain`/`repair`/`part`
+    等）不再进统计（用户：卡片字段更全，各群现在发的就是卡片）；卡片正文直接取 WS 实时入库的
+    完整 `text`（`_walk_texts` 抽取）。两类卡片跳过：① **交接班助手**交接班卡片；② 只剩头/
+    占位符的空卡片（见 `_is_empty_event`）。
+  - **2026-12-08 之前**（历史日）：仍按**旧口径**——**文本+卡片都解析**，不加 msg_type/交接班/
+    空事件过滤，只要 `parse_message` 能解析出事件就保留。口径切换**不回头改写历史**（否则历史
+    那些纯文本报文会被滤掉整段变 0）。
   """
   mapping = config.park_chat_map(parks)
   if not mapping:
@@ -291,18 +357,31 @@ def _parse_rows(start_s: int, end_s: int, parks: list[str] | None = None) -> lis
   parsed: list[dict] = []
   for row in messages:
     park = chat_to_park.get(row.get('chat_id') or '', '')
-    raw = row.get('raw') or {}
-    if isinstance(raw, dict) and raw.get('msg_type') == 'interactive':
-      continue  # 只统计真人文本；运营监控中心的占位卡片是重复，不入统计
     text = row.get('text') or ''
+    if not text:
+      continue
+    card_only = (row.get('create_time') or 0) >= CARD_ONLY_FROM_S
+    if card_only:
+      raw = row.get('raw') or {}
+      # 只统计交互卡片；纯文本报文（text/post）不再纳入
+      if not (isinstance(raw, dict) and raw.get('msg_type') == 'interactive'):
+        continue
+      if _is_handover_card(row, text):
+        continue
     # 姓名未反查到时留空（别把 open_id 当名字），展示层写「未知发送者」
     event = parse.parse_message(
       text, row.get('create_time') or 0, park=park,
       sender=(row.get('sender') or ''))
-    if event:
-      event['sender_id'] = (row.get('sender_id') or '').strip()
-      event['sender_id_type'] = (row.get('sender_id_type') or '').strip()
-      parsed.append(event)
+    if not event:
+      continue
+    if card_only and _is_empty_event(event):
+      continue
+    event['sender_id'] = (row.get('sender_id') or '').strip()
+    event['sender_id_type'] = (row.get('sender_id_type') or '').strip()
+    # 跨「原地编辑」稳定的来源消息 id：飞书编辑只改正文、不改 message_id，
+    # 提醒对账靠它把旧记录认回当前事件（`build._merge` 聚合成 source_message_ids）。
+    event['message_id'] = (row.get('message_id') or '').strip()
+    parsed.append(event)
   return parsed
 
 
@@ -350,10 +429,11 @@ async def collect_events(start_s: int, end_s: int,
 
   key = ''
   count = max_id = None
+  fp = ''
   try:
-    count, max_id = await asyncio.to_thread(
+    count, max_id, fp = await asyncio.to_thread(
       change_source.message_stats, start_s, end_s, chat_ids)
-    key = _events_key(day, parks, count, max_id)
+    key = _events_key(day, parks, count, max_id, fp)
   except Exception as e:
     logger.warning('[ChangeNotice] 取数据水位失败（本次不缓存）: %s', e)
 
@@ -365,7 +445,7 @@ async def collect_events(start_s: int, end_s: int,
     """算一次并写回 Redis + Mongo（任一路失败都不影响返回）。"""
     events = await _compute(start_s, end_s, parks)
     _cache_put(key, events)
-    await store.save(day, parks_key, count, max_id, events)
+    await store.save(day, parks_key, count, max_id, fp, events)
     return events
 
   cached = _cache_get(key)
@@ -375,7 +455,8 @@ async def collect_events(start_s: int, end_s: int,
 
   stored = await store.get(day, parks_key)
   if stored is not None:
-    if (stored.get('count') == count and stored.get('max_id') == max_id):
+    if (stored.get('count') == count and stored.get('max_id') == max_id
+        and stored.get('fp') == fp):
       _cache_put(key, stored['events'])
       _mark(False)
       return stored['events']
@@ -455,6 +536,11 @@ async def run_change_notice_task(task) -> None:
   counts: dict[str, int] | None = None
 
   try:
+    # 出表前主动刷新最近群消息（飞书可原地编辑，避免按旧正文出表）。失败只告警、照常出表。
+    try:
+      await resync_recent()
+    except Exception as e:
+      logger.warning('每日变更统计出表前刷新失败（继续出表）: %s', e)
     events = await collect_events(window['start_s'], window['end_s'])
     rows = build.to_rows(events)
     groups = build.overview(events)

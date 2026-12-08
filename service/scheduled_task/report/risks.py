@@ -35,8 +35,8 @@ _QUALITY_RULES = {
                     '对高频重复告警做阈值与去重规则专项排查，区分真实反复与推送重复'),
   },
   'breakdown': {
-    'over_1d_rate': (40, 20, 'rate',
-                     '按设备类型与部门核对长时间未修复的卡点，复核备件与派单机制'),
+    'over_6h_rate': (30, 10, 'rate',
+                     '按设备类型与部门核对超 6 小时未修复的卡点，复核备件与派单机制'),
     'reject_rate': (20, 10, 'rate', '复盘驳回原因与验收标准是否对齐，减少返工'),
     'closed_rate': (80, 90, 'rate_low', '核对未关闭单的阶段与阻塞原因，明确关单标准'),
   },
@@ -180,7 +180,7 @@ def _quality_rows(stats: dict, spec) -> list[dict]:
 
 
 def _build_breakdown(stats: dict) -> list[dict]:
-  """故障单的**补充**风险项：质量三项（超 1 天未处理完 / 驳回率 / 关闭率）已由
+  """故障单的**补充**风险项：质量三项（超 6 小时未处理完 / 驳回率 / 关闭率）已由
   `_quality_rows` 承载，这里只补它没覆盖的两项。"""
   quality = stats.get('quality') or {}
   risk = stats.get('risk') or {}

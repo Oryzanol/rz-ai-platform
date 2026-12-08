@@ -9,6 +9,7 @@ import { applyRoles } from '@/api/auth';
 interface Props {
   children: React.ReactNode;
   requirePerm?: string;
+  requireAnyPerm?: string[];
   requireRole?: string;
 }
 
@@ -19,6 +20,14 @@ const PERM_LABELS: Record<string, string> = {
   'ai:fire_safety': '消防配置',
   'ai:video': '视频生成',
   'ai:agent': 'AI Agent 对话',
+  'ai:analysis_report': '分析报告',
+  'ai:change_notice': '日常运维 · 变更统计',
+  'ai:incident_stats': '日常运维 · 事件统计',
+  'ai:change_forecast': '日常运维 · 变更预报',
+  'ai:compliance_alarm': '合规检查 · 告警不合规',
+  'ai:doc_update': '合规检查 · 文档更新',
+  'ai:infrared_quality': '合规检查 · 红外质量检测',
+  'ai:drill_audit': '合规检查 · 应急演练审查',
   'scheduled_task:manage': '定时任务管理',
   'system:admin': '系统管理',
 };
@@ -127,7 +136,7 @@ export function AccessDeniedPage({ reason, missingPerm, missingRole }: {
   );
 }
 
-export default function ProtectedRoute({ children, requirePerm, requireRole }: Props) {
+export default function ProtectedRoute({ children, requirePerm, requireAnyPerm, requireRole }: Props) {
   const { isAuthenticated, initialized, hasPermission, user } = useAuthStore();
   const location = useLocation();
 
@@ -144,6 +153,13 @@ export default function ProtectedRoute({ children, requirePerm, requireRole }: P
     return <AccessDeniedPage
       reason={`此功能需要 "${requirePerm}" 权限。`}
       missingPerm={requirePerm}
+    />;
+  }
+
+  if (requireAnyPerm && requireAnyPerm.length > 0 && !requireAnyPerm.some(hasPermission)) {
+    return <AccessDeniedPage
+      reason={`此功能需要以下任一权限：${requireAnyPerm.join(', ')}。`}
+      missingPerm={requireAnyPerm[0]}
     />;
   }
 

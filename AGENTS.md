@@ -164,7 +164,7 @@ service/query/bootstrap.py register_enabled_platforms()
 
 | 平台 | 能力规模 | 开关 | 说明 |
 |------|---------|------|------|
-| mgmt 综合管理平台 | 38 条 | `MGMT_ENABLED` | 人员(org)/巡检(inspection)/维护(maintenance)/设备(device)/文档(document)/工单(work_order)/配置(config) 分类，如按姓名查人、设备台账、设备维护计划、设备类型树、巡检项模板、红外温度检测、巡检工单、待办工单、变更工单、故障/问题/事件工单详情、配置管理、任务列表、标准规范等 |
+| mgmt 综合管理平台 | 59 条 | `MGMT_ENABLED` | 人员(org)/巡检(inspection)/维护(maintenance)/设备(device)/文档(document)/工单(work_order)/配置(config) 分类，如按姓名查人、设备台账、设备维护计划、设备类型树、部门备品备件、备件出入库记录、巡检项模板、红外温度检测、巡检工单、待办工单、变更工单、故障/问题/事件工单详情、配置管理、任务列表、标准规范等 |
 | security 安防平台 | 0 条 | `SECURITY_ENABLED` | 占位空元组，接口文档到位后登记 |
 | web 联网 | 2 条 | `WEB_ENABLED`（默认关） | `web__search`（自建 SearXNG 检索）/ `web__fetch`（抓取公网网页）。**模式门控**：只在「联网调研」模式（`task_mode='research'`）或输入栏「联网搜索」开关（`web_search=true`）下可见，其他情况不进分类清单/不进 planner 词汇表/不进 tool_search 检索目录 |
 | browser 页面操作 | 按已校准配方注册 + 交互模式 7 条 | `BROWSER_ENABLED` / `BROWSER_EXPLORE_ENABLED`（默认关） | 按声明式配方进入内网系统页面、设参数筛选后截图，并返回页面表格与正文；交互模式另提供 navigate/snapshot/click/get_text/screenshot/record/close 逐步操作（record 在当前页面录固定时长，交付关键帧 + 可选 webm；危险按钮在快照标 blocked、点击被拒）。执行在独立 Playwright 旁路容器（`deploy/browser/`），后端只持有配方，会话在容器内按 thread_id 派生 id 共享（多 worker 可命中同一会话）。截图走会话产物链路内联显示。**模板配方 `enabled=False`，未校准前不注册能力**；要精确数据请用对应平台的数据查询，不要用截图替代。详见 `docs/features/browser-capture.md` |

@@ -20,6 +20,13 @@ from config.mongodb_conn import mongodb_manager
 logger = logging.getLogger(__name__)
 
 COLLECTION = 'change_notice_snapshots'
+# 11 = 口径按**消息归属日**分流：2026-12-08 及以后只统计交互卡片，之前按旧口径（文本+卡片都算）。
+#      上一版（10）把「只算卡片」放进了全局入口、历史日也被重算成 0 并覆盖了快照 → 历史整段消失；
+#      11 让历史日按旧口径重生成回来、切换日起才算卡片，必须升版本以作废被覆盖成空的 10 快照。
+# 10 = 2026-12-08 口径反转：**只统计交互卡片**（`msg_type='interactive'`）、手发纯文本报文停算、
+#      排除「交接班助手」卡片、拉取回补不回写卡片（避免占位符覆盖 WS 完整正文），历史日重算一次。
+# 9 = 消息**原地编辑**检测：快照水位加正文指纹 `fp`（count/max_id 不变而正文被改也要重算）。
+#     旧快照无 fp 自然失效、各历史日重算一次。
 # 8 = 惠州明文【变更开始/结束】<标题在括号外>纳入 + **只统计真人文本**（跳过运营监控中心
 #     占位卡片，消除重复），历史日需重算一次。
 # 6 = 2026-12-02 口径换代：纳入 `repair`（维修变更）与 `part`（`【A2分部】-变更结束通知`），
@@ -31,7 +38,7 @@ COLLECTION = 'change_notice_snapshots'
 # 旧快照里这两园区缺卡片事件，必须换代让它重算一次。
 # （3 = 负责人粘连再修：多姓名被 `.`/`+`/`&`/`~` 等连接符拼成一个 8 字假名；
 #   2 = 2026-11-28 多姓名被大空格拼成一个的初修。）
-SNAPSHOT_VERSION = 8
+SNAPSHOT_VERSION = 11
 _OP_TIMEOUT = 3
 _DT_TAG = '__dt__'
 
@@ -65,7 +72,7 @@ def _key(day: str, parks_key: str) -> str:
 
 
 async def get(day: str, parks_key: str) -> dict | None:
-  """读快照：`{count, max_id, events}`；版本不符/空/异常一律返回 None（fail-open）。"""
+  """读快照：`{count, max_id, fp, events}`；版本不符/空/异常一律返回 None（fail-open）。"""
   try:
     doc = await asyncio.wait_for(
       mongodb_manager.db[COLLECTION].find_one({'_id': _key(day, parks_key)}),
@@ -78,11 +85,12 @@ async def get(day: str, parks_key: str) -> dict | None:
   events = decode(doc.get('events'))
   if not isinstance(events, list):
     return None
-  return {'count': doc.get('count'), 'max_id': doc.get('max_id'), 'events': events}
+  return {'count': doc.get('count'), 'max_id': doc.get('max_id'),
+          'fp': doc.get('fp'), 'events': events}
 
 
 async def save(day: str, parks_key: str, count: int | None, max_id: int | None,
-               events: list[dict]) -> None:
+               fp: str | None, events: list[dict]) -> None:
   """落快照（按 `(day, parks_key)` 覆盖）；任何异常只记日志，绝不影响出表。"""
   now = datetime.now(timezone.utc)
   try:
@@ -91,7 +99,7 @@ async def save(day: str, parks_key: str, count: int | None, max_id: int | None,
         {'_id': _key(day, parks_key)},
         {'$set': {
             'day': day, 'parks_key': parks_key, 'version': SNAPSHOT_VERSION,
-            'count': count, 'max_id': max_id, 'events': encode(events),
+            'count': count, 'max_id': max_id, 'fp': fp, 'events': encode(events),
             'updated_at': now,
           },
          '$setOnInsert': {'created_at': now}},

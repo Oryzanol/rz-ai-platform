@@ -38,8 +38,10 @@ type ModuleCard = {
   status: string;
   metric: string;
   tone: string;
-  /** 仅后加的三个入口声明；缺省表示所有登录用户可见（旧卡片保持无条件展示） */
+  /** 仅后加的入口声明；缺省表示所有登录用户可见（旧卡片保持无条件展示） */
   perm?: string;
+  /** 任一权限即可显示（用于「合规检查」这类含多张卡的入口） */
+  perms?: string[];
 };
 
 const modules: ModuleCard[] = [
@@ -48,8 +50,8 @@ const modules: ModuleCard[] = [
   { href: '/risk', title: '隐患识别', desc: 'AI 安全隐患检测、两阶段 VLM+CV 流水线', icon: ShieldAlert, status: '运行中', metric: '4 种机柜模板', tone: 'bg-chart-5/25 text-chart-5' },
   { href: '/fire-safety', title: '消防配置', desc: '基于建筑参数自动推荐消防设施配置方案', icon: Flame, status: '运行中', metric: '5 种快速填充', tone: 'bg-chart-4/25 text-chart-4' },
   { href: '/video', title: '视频生成', desc: 'PPT 转解说视频，TTS 语音合成，MP4 输出', icon: Clapperboard, status: '运行中', metric: '全自动流程', tone: 'bg-chart-3/25 text-chart-3' },
-  { href: '/analysis-reports', title: '分析报告', desc: '六类工单自动生成周报/月报，全国与园区级共享查看', icon: FileText, perm: 'ai:agent', status: '运行中', metric: '6 类工单 · 周/月', tone: 'bg-chart-6/25 text-chart-6' },
-  { href: '/compliance', title: '合规检查', desc: '按班次核对告警响应、关单与重复告警等处置口径', icon: ShieldCheck, perm: 'ai:agent', status: '运行中', metric: '4 项检查 · 按班次', tone: 'bg-chart-7/25 text-chart-7' },
+  { href: '/analysis-reports', title: '分析报告', desc: '六类工单自动生成周报/月报，全国与园区级共享查看', icon: FileText, perm: 'ai:analysis_report', status: '运行中', metric: '6 类工单 · 周/月', tone: 'bg-chart-6/25 text-chart-6' },
+  { href: '/compliance', title: '合规检查', desc: '按班次核对告警响应、关单与重复告警等处置口径', icon: ShieldCheck, perms: ['ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit'], status: '运行中', metric: '4 项检查 · 按班次', tone: 'bg-chart-7/25 text-chart-7' },
   { href: '/scheduled-tasks', title: '定时任务', desc: '自定义指令到点自动跑一轮 Agent，产物可下载', icon: Clock, perm: 'scheduled_task:manage', status: '运行中', metric: '一次性 / 间隔 / Cron', tone: 'bg-chart-8/25 text-chart-8' },
 ];
 
@@ -85,7 +87,10 @@ export default function OverviewPage() {
   const user = useAuthStore((s) => s.user);
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const userName = user?.name || user?.phone || '用户';
-  const visibleModules = modules.filter((m) => !m.perm || hasPermission(m.perm));
+  const visibleModules = modules.filter((m) => {
+    if (m.perms) return m.perms.some(hasPermission);
+    return !m.perm || hasPermission(m.perm);
+  });
   const [overview, setOverview] = useState<OverviewData>({ api_call_count: 0, api_call_change: null, tool_call_count: 0, compute_usage: 0, compute_usage_change: null, user_count: 0, message_count: 0, session_count: 0, session_change: null, video_count: 0, video_change: null, risk_check_count: 0, risk_check_change: null, fire_safety_count: 0, fire_safety_change: null, report_count: 0, report_change: null, doc_count: 0 });
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [trend, setTrend] = useState<TrendItem[]>([]);

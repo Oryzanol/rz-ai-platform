@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { CalendarRange, Download, Loader2, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
+import { BoardHeader } from '@/components/board-header';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -117,6 +119,7 @@ function FilterSelect({
 }
 
 export default function ChangeForecastPage() {
+  const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<ChangeForecastSnapshot | null>(null);
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(true);
@@ -264,6 +267,13 @@ export default function ChangeForecastPage() {
       title="变更预报"
       description="查综合管理平台变更单，汇总未来 7 天处于实施期 / 等待期、且计划实施窗口覆盖当天的计划变更；可按天切换查看 / 导出；页面只读快照，每小时自动刷新缓存，每天 19:00 推送飞书群（推送仍只取明天）"
     >
+      <BoardHeader
+        onBack={() => navigate('/ops')}
+        crumbs={[
+          { label: '日常运维', onClick: () => navigate('/ops') },
+          { label: '变更预报' },
+        ]}
+      />
       <div className="space-y-4">
         {/* Hero 摘要 */}
         <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">

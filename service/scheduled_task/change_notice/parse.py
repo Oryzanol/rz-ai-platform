@@ -10,8 +10,9 @@
 - `part`    【<地点>】-变更结束通知 / -变更开始通知，地点在括号里、动词在括号外（惠州 A2/A3）
 - `card`    【<地点>】-变更通知-变更进展(开始|结束)（佛山/惠州机器人发的交互卡片标题）
 
-解析全部纳入（见 `_ENABLED_FORMATS`）；**统计侧只算真人文本报文、跳过 `card`**（占位卡片是
-工程师文本的重复，见 `workflow._parse_rows`）。`ph` 的「位置」是楼宇字母（Y楼/Z楼/W），
+解析全部纳入（见 `_ENABLED_FORMATS`）；**统计侧只从「交互卡片正文」取数**（2026-12-08 口径，
+见 `workflow._parse_rows`）——纯文本报文不再纳入，但卡片正文可能是任意格式（lf/bracket/ph/
+part/card），故格式层全开、入口只喂 interactive。`ph` 的「位置」是楼宇字母（Y楼/Z楼/W），
 按 `_DC_ALIASES` 映射成数据中心代号；`part` 的园区代号从头部地点里取（`A2分部`→A2）。
 **必须保留【】**：`incident_stats.feishu._norm` 会把【】改成 []，这里不能复用。
 噪声（值班名单/天气/@_all 说明）不含变更头，`detect_format` 返回空 → 丢弃。
@@ -92,11 +93,12 @@ _IGNORED_LABELS = frozenset({'发送范围'})
 # 需要累加而非首见即定的字段键：负责人分「负责人 / 值班兜底」两档，各自可来自多个标签
 _ACCUMULATE_KEYS = frozenset({'contact', 'contact_fallback'})
 
-# 统计全部变更报文：廊坊式 `lf`（`【变更开始-通知】` + 标签：值）、方括号式 `bracket`
+# 解析全部变更报文形态：廊坊式 `lf`（`【变更开始-通知】` + 标签：值）、方括号式 `bracket`
 # （佛山/重庆 `【变更开始-<标题>】` + 【标签】值）、平湖编号列表 `ph`（`【…维护通告】开启`，
 # 无工单号，位置按 `_DC_ALIASES` 映射数据中心）、惠州 `repair`（维修变更，无计划时间）
 # 与 `part`（`【A2分部】-变更结束通知`，地点在括号里）、机器人交互卡片 `card`。
-# 2026-12-02 口径：维修变更与机器人发的通知都纳入；开始/结束按既有配对逻辑合并。
+# 2026-12-08 口径：格式全开（卡片正文可能是这些形态），但**入口只喂 interactive**（见
+# `workflow._parse_rows`），纯文本报文不再进统计；开始/结束按既有配对逻辑合并。
 _ENABLED_FORMATS = frozenset({'lf', 'bracket', 'ph', 'card', 'repair', 'part'})
 
 # 未登记标签里命中这些词才值得交给模型兜底；否则仍按续行处理
@@ -146,8 +148,12 @@ _DC_ALIASES = {'Y楼': 'A1', 'Z楼': 'A2', 'W楼': 'M3M4',
 
 
 def normalize_text(text: str) -> str:
-  """HTML 断行 → `\\n`、剥标签、NBSP 归空格、NFKC（**保留【】**）。"""
-  value = (text or '').replace('\u00a0', ' ')
+  """HTML 断行 → `\\n`、剥标签、NBSP 归空格、剥卡片 lark_md 粗体 `**`、NFKC（**保留【】**）。
+
+  卡片正文常写 `**变更名称**：值`；不先去 `**`，`_PLAIN`/`_BRACKET_FIELD` 会把标签连 `**`
+  一起捕获（`**变更名称**`），别名查不到 → 字段静默丢失。故在 NFKC 前一并剥离。
+  """
+  value = (text or '').replace('\u00a0', ' ').replace('**', '')
   value = _HTML_BREAK.sub('\n', value)
   value = _HTML_TAG.sub('', value)
   return unicodedata.normalize('NFKC', value)

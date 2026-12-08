@@ -232,6 +232,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
       logger.warning('变更超时提醒启动失败: %s', e)
 
+  # 变更群消息原地编辑后台回查（CHANGE_NOTICE_RESYNC_ENABLED=true 才启动；Redis 选主）
+  if settings.CHANGE_NOTICE_RESYNC_ENABLED:
+    try:
+      from service.scheduled_task.change_notice.resync import start_background as resync_start
+      await resync_start()
+    except Exception as e:
+      logger.warning('变更群消息回查启动失败: %s', e)
+
   # 预热：把 agent/平台工具/LangGraph 图的构建提前到启动时后台做，
   # 避免每个 worker 的**首个用户请求**承担 2–3s 冷启动（多 worker 时各进程各预热一次）。
   async def _warmup_agent():
@@ -300,6 +308,12 @@ async def lifespan(app: FastAPI):
     try:
       from service.scheduled_task.change_notice.reminder import stop_background as reminder_stop
       await reminder_stop()
+    except Exception:
+      pass
+  if settings.CHANGE_NOTICE_RESYNC_ENABLED:
+    try:
+      from service.scheduled_task.change_notice.resync import stop_background as resync_stop
+      await resync_stop()
     except Exception:
       pass
   mongodb_manager.close()

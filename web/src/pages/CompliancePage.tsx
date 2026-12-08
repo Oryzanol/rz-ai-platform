@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/stores/authStore';
 import {
   complianceSheetUrl, fetchComplianceArtifactBlob, getComplianceRunSheets, getComplianceSpec,
   listComplianceRuns,
@@ -744,11 +745,14 @@ export default function CompliancePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [boardOpen, setBoardOpen] = useState(false);
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const canCompliance = hasPermission('ai:compliance_alarm');
 
   const checks = spec?.checks ?? [];
 
   // 页面只取最近一期给汇总卡用；完整期次列表在 ComplianceBoard 里按筛选分页加载
   const loadLatest = async () => {
+    if (!canCompliance) { setLoading(false); return; }
     setLoading(true);
     setError('');
     try {
@@ -762,37 +766,41 @@ export default function CompliancePage() {
   };
 
   useEffect(() => {
+    if (!canCompliance) { setLoading(false); return; }
     // 检查项注册表与产物清单互不依赖：注册表失败不能让页面变成空白
     getComplianceSpec().then(setSpec).catch(() => setSpec(null));
     void loadLatest();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canCompliance]);
 
   return (
     <PlatformShell
       title="合规检查"
       description="按班次核对告警处置不合规，按月度跟踪平台资料更新，按需检测红外巡检图片质量，按周审查应急演练记录"
-      actions={(
+      actions={canCompliance ? (
         <Button size="sm" variant="ghost" onClick={() => { void loadLatest(); }}>
           <RefreshCw className="size-4" /> 刷新
         </Button>
-      )}
+      ) : undefined}
     >
       <div className="space-y-4">
         {error && <p className="text-sm text-destructive">{error}</p>}
 
-        <DocUpdatePanel />
-        <CompliancePanel
-          latest={latestRun}
-          loading={loading}
-          checks={checks}
-          onOpen={() => setBoardOpen(true)}
-        />
-        <InfraredQualityPanel />
-        <DrillAuditPanel />
+        {hasPermission('ai:doc_update') && <DocUpdatePanel />}
+        {canCompliance && (
+          <CompliancePanel
+            latest={latestRun}
+            loading={loading}
+            checks={checks}
+            onOpen={() => setBoardOpen(true)}
+          />
+        )}
+        {hasPermission('ai:infrared_quality') && <InfraredQualityPanel />}
+        {hasPermission('ai:drill_audit') && <DrillAuditPanel />}
       </div>
 
       {/* 看板 portal 到 body；关闭时顺手刷新最近一期，避免汇总卡落后 */}
-      {boardOpen && (
+      {canCompliance && boardOpen && (
         <ComplianceBoard
           checks={checks}
           onClose={() => { setBoardOpen(false); void loadLatest(); }}

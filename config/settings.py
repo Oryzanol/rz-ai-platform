@@ -647,6 +647,16 @@ class Settings(BaseSettings):
   # 但消息近 48h 被重发才进扫描窗口的老单持续骚扰（实测有超 28 天仍被提醒）。0 = 不设上限。
   CHANGE_REMINDER_MAX_OVERDUE_HOURS: int = 24
 
+  # ==================== 日常运维：变更群消息原地编辑回查 ====================
+  # 飞书群消息可被**原地编辑**（如把日期 typo「6日」改成「7日」），但起飞书无 message-updated
+  # 事件、我们只留发送那一刻的正文 → 提醒/统计会用旧文本。后台定期回查最近群消息、按当前正文
+  # upsert 刷新 `dcim_change_reports.text`（配合内容指纹 fp 让缓存/快照失效重算）。
+  # 发送/出表/导出等**操作前也会主动刷新一次**；这里只是后台保鲜。
+  CHANGE_NOTICE_RESYNC_ENABLED: bool = True
+  CHANGE_NOTICE_RESYNC_INTERVAL_SECONDS: int = 1800
+  # 回查窗口（小时）：只拉最近 N 小时内的群消息（变更群每天几十条，6h 通常个位数到几十条）。
+  CHANGE_NOTICE_RESYNC_HOURS: int = 6
+
   # 实时数据用**独立消费组**：和配置类同组的话，配置线程重启触发的 rebalance
   # 会把实时消费一起带停（同组内不同 topic 的成员是一起 rebalance 的）
   KAFKA_REAL_DATA_GROUP_ID: str = 'rz-dcim-realdata'
@@ -779,6 +789,9 @@ class Settings(BaseSettings):
   MGMT_TOKEN_TTL: int = 3600           # token + deptId 缓存秒数
   MGMT_REF_CACHE_TTL: int = 86400      # 静态参考数据（公司/部门/pen 公司部门）缓存秒数，默认 24h
   MGMT_TIMEOUT: int = 30               # 调用超时（秒）
+  # 跨部门聚合（_aggregate_depts）的并发上限。这些是 mgmt 读接口（token+Deptid），
+  # 不受 pen「同接口 1 在途」限流约束，可并发；保守设 8 防瞬时打爆上游、部门内翻页仍串行。
+  MGMT_DEPT_CONCURRENCY: int = 8
   MGMT_PEN_BASE_URL: str = ''          # pen 流程服务 API 基地址（如 https://api.ddbes.com，mgmt 能力延伸，非新平台）
   # 工单服务基地址（2026-10-26 对方把工单接口整体迁到这里：/wiporder/*、/pending/list/v1、
   # /company/user/{uid}；认证与 mgmt 同一套 token+Deptid，不再用 pen 的 Bearer 人员 token）。

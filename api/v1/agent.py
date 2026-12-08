@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from core.rbac import require_permission
 from models.agent_schemas import AgentRequest
@@ -413,6 +413,7 @@ async def get_agent_artifact_records(
   dataset_id: str,
   request: Request,
   file: str | None = Query(None, description='要读取的数据集内 csv 文件名（可选；默认 view.csv / data.csv）'),
+  fmt: str = Query('json', alias='format', description='json（默认，返回 {columns, records}）| xlsx（导出 Excel）'),
 ):
   """返回数据集 records（JSON），供前端右侧可交互表格渲染。
 
@@ -487,7 +488,24 @@ async def get_agent_artifact_records(
 
   # 数据可能含 inf/NaN/NumPy 标量，直接 json 序列化会 500（Out of range float），
   # 逐格清洗成合法 JSON 值（非有限 float → None；NumPy 标量 → 原生类型）。
-  return {'columns': columns, 'records': [_json_safe_row(r) for r in records]}
+  safe_records = [_json_safe_row(r) for r in records]
+
+  # 导出 Excel：用表格当前展示的 columns + records（已解码枚举、已中文表头）出 xlsx，
+  # 内容与屏幕逐格一致。不带 format 时行为不变（仍返回 JSON）。
+  if (fmt or '').lower() == 'xlsx':
+    import io
+    import re
+    buf = io.BytesIO()
+    pd.DataFrame(safe_records, columns=columns).to_excel(buf, index=False, engine='openpyxl')
+    stem = re.sub(r'[^0-9A-Za-z_-]+', '_', capability_id or 'records').strip('_') or 'records'
+    filename = f'{stem}_{dataset_id}.xlsx'
+    return Response(
+      content=buf.getvalue(),
+      media_type=_MEDIA_TYPES['.xlsx'],
+      headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+    )
+
+  return {'columns': columns, 'records': safe_records}
 
 
 @router.get('/agent/artifacts/{thread_id}/{dataset_id}/{filename}')

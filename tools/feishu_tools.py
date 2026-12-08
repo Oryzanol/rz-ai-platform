@@ -5,7 +5,8 @@
 2. 平台 Web / 飞书私聊：绑定飞书的用户说「总结 XX 群」「看下我和机器人的私聊」→
    按群名称搜群 / 按 open_id 定位单聊会话，再拉消息。
 
-权限：非飞书群聊场景（Web / 私聊）要求用户已绑定飞书（User.lark_open_id 非空）。
+权限：按群名搜索（Web / 私聊）无需绑定飞书；仅取私聊记录（fetch_p2p_messages）
+需要绑定（用 User.lark_open_id 定位「本人↔机器人」单聊会话）。
 飞书 API 为同步阻塞 HTTP，用 asyncio.to_thread 包装（见 service/feishu/history.py）。
 """
 
@@ -51,7 +52,7 @@ async def fetch_group_messages(
   用法一：在飞书群聊里 @机器人 要求「总结群消息」时，chat_name/chat_id 留空，读当前群。
   用法二：在平台 Web 或飞书私聊里说「总结 XX 群」时，chat_name 填群名称，按名称搜群后读消息。
   用法三：按名搜到多个候选群、用户选定后，用该群的 chat_id 直接读（不再按名搜）。
-  结果按时间升序，格式「[时间] 发送者: 文本」。非群聊场景需要用户已绑定飞书。
+  结果按时间升序，格式「[时间] 发送者: 文本」。Web / 私聊按群名搜索无需绑定飞书。
 
   时间范围：用户要「查今天的」「查昨天的」「查某段时间」时，先用 get_current_time 拿当前
   时间算出具体**日期**，再传 start_time / end_time，并把 limit 设大（如 500）以拉全，
@@ -75,12 +76,6 @@ async def fetch_group_messages(
   elif ctx and ctx.get('chat_type') == 'group' and not chat_name.strip():
     target_chat_id = ctx['chat_id']
   else:
-    open_id = await _resolve_bound_open_id()
-    if not open_id:
-      return json.dumps(
-        {'error': '请先在「认证中心」绑定飞书账号', 'suggestion': '绑定后才能查询飞书群消息'},
-        ensure_ascii=False,
-      )
     from service.feishu import history
     candidates = await history.search_chats_by_name(chat_name.strip())
     if not candidates:

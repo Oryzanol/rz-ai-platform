@@ -5,6 +5,12 @@
 `build._merge` 用的是 `min`，合并后的 `planned_end` 不能直接用）。
 
 流程（每轮扫描一次性完成；私聊，不发群）：
+0. **发前刷新**：发现有「带 `source_message_ids` 的未解决记录」或「待发超时候选」时，先
+   `resync_recent(6h)` 回查群消息、用最新正文重算（挡住「编辑前已发出」的误报）。
+   **对账**：报文被原地编辑改了日期/窗口 → anchor 变、rid 变 → 旧记录成孤儿（升级会一直
+   升级它、完成判定永远捞不到）→ 用跨编辑稳定的 `source_message_ids` 认回当前事件：
+   同一窗口仍在就交正常逻辑；rid 变了就撤销旧记录，若更正后不再超时（当初是误报）再发
+   「变更超时提醒·更正」卡片作废；报文被撤回则直接撤销 + 更正。
 1. 新超时：给**该事件的报文发送人**发一条**含超时原因输入框 + 「确认」按钮**的提醒卡片
    （正文含「通知对象」与「已超过…」）→ 落 Mongo 记录。发送人缺失、为机器人或私聊失败
    （如 230013 未进可用范围）时**回落提醒账号**，提醒不丢；发送失败本轮不建记录（下轮重试）。
@@ -230,6 +236,30 @@ def build_confirmed_card(rec: dict | None, reason: str, note: str = '',
   return reply.build_card_dict('变更超时提醒 · 已确认', text, [], template='green')
 
 
+def render_correction_notice(rec: dict, ev: dict | None, deadline=None) -> str:
+  """「变更超时提醒·更正」正文：取 rec 的身份字段 + 当前事件的计划起止。
+
+  `ev` 为真表示报文被**更正**（编辑改了日期/窗口）：列当前计划起止、声明原提醒作废；
+  `ev` 为 None 表示报文**已撤回/删除**：只声明原提醒作废、无可展示的当前计划。
+  """
+  park = (ev or rec).get('park', '')
+  dc = (ev or rec).get('dc', '')
+  title = (ev or rec).get('title', '')
+  lines = [
+    f"通知对象：{_sender_display(rec.get('sender_name'), rec.get('sender_id_type', ''))}",
+    f'地点：{park}园区{dc}',
+    f"变更名称：{_val(title)}",
+  ]
+  if ev is None:
+    lines.append('说明：该变更报文已在群内撤回，此前发送的「变更超时提醒」作废。')
+    return '\n'.join(lines)
+  start = ev.get('planned_start') or ev.get('actual_start')
+  lines.append(f'变更计划开始时间：{_fmt_dt(start)}')
+  lines.append(f'变更计划结束时间：{_fmt_dt(deadline)}')
+  lines.append('说明：变更报文已更正，更正后该变更未超时，此前发送的「变更超时提醒」作废。')
+  return '\n'.join(lines)
+
+
 def _escalation_dm(rec: dict, now: datetime) -> str:
   """升级 DM 文案（只服务未确认记录，固定写「未点击『确认』」）。"""
   first = _parse_iso(rec.get('first_reminded_at'))
@@ -319,6 +349,8 @@ async def _create(rid: str, fingerprint: str, ev: dict, deadline,
     # 实际投递目标（报文发送人或回落的提醒账号），排查用。
     'remind_open_id': remind_open_id,
     'message_id': message_id or '',
+    # 来源群消息 id（跨「原地编辑」稳定）：对账用它把记录认回当前事件，识别被编辑成孤儿。
+    'source_message_ids': list(ev.get('source_message_ids') or []),
     'first_reminded_at': _iso(now),
     'acked_at': None,
     'acked_by': '',
@@ -429,13 +461,39 @@ async def _send_cc(rid: str, send, target: str) -> None:
       logger.warning('[ChangeReminder] 抄送发送失败 rid=%s cc=%s', rid, cc)
 
 
+async def _send_correction(rec: dict, ev: dict | None, deadline,
+                           now: datetime, summary: dict) -> None:
+  """发「变更超时提醒·更正」给原投递账号 + 运营监控中心 + 抄送账号（去重、各自独立）。
+
+  任一目标送达即计一次 corrected；单个失败只告警，不影响对账本身。
+  """
+  rid = rec.get('_id') or ''
+  text = render_correction_notice(rec, ev, deadline)
+  targets: list[str] = []
+  first = (rec.get('remind_open_id') or '').strip()
+  if first:
+    targets.append(first)
+  for extra in (_ops_open_id(), *_cc_open_ids()):
+    if extra and extra not in targets:
+      targets.append(extra)
+  sent = False
+  for target in targets:
+    try:
+      ok = await _send_notice(target, '变更超时提醒 · 更正', text, 'grey')
+      sent = sent or bool(ok)
+    except Exception:
+      logger.warning('[ChangeReminder] 更正通知发送失败 rid=%s target=%s', rid, target)
+  if sent:
+    summary['corrected'] += 1
+
+
 # ---------------- 扫描 ----------------
 
 async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
-  """扫一轮：发新提醒 / 标已解决 / 到点升级。返回计数摘要。"""
+  """扫一轮：发前刷新 → 对账撤销孤儿 → 发新提醒 / 标已解决 / 到点升级。返回计数摘要。"""
   now = now or datetime.now(_TZ)
-  summary = {'scanned': 0, 'overdue': 0, 'created': 0,
-             'escalated': 0, 'resolved': 0, 'failed': 0}
+  summary = {'scanned': 0, 'overdue': 0, 'created': 0, 'escalated': 0,
+             'resolved': 0, 'reconciled': 0, 'corrected': 0, 'failed': 0}
 
   alert_open_id = _alert_open_id()
   if not dry_run and not alert_open_id:
@@ -443,7 +501,7 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
     return summary
 
   from service.scheduled_task.change_notice import config, extract
-  from service.scheduled_task.change_notice.workflow import _parse_rows
+  from service.scheduled_task.change_notice.workflow import _parse_rows, resync_recent
 
   try:
     if not config.park_chat_map():
@@ -455,22 +513,52 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
 
   lookback = max(1, int(settings.CHANGE_REMINDER_LOOKBACK_HOURS or 48))
   start = now - timedelta(hours=lookback)
-  try:
+
+  async def _load():
     parsed = await asyncio.to_thread(
       _parse_rows, int(start.timestamp()), int(now.timestamp()))
     await extract.enrich(parsed)
-    events = build.build_events(parsed)
+    return parsed, build.build_events(parsed)
+
+  try:
+    parsed, events = await _load()
   except Exception as e:
     logger.warning('[ChangeReminder] 读取变更事件失败: %s', e)
     return summary
 
   deadlines = latest_planned_end(parsed)
+
+  def _deadline_of(ev):
+    return (deadlines.get((build._base_key(ev), build._anchor(ev)))
+            or ev.get('planned_end'))
+
+  def _candidate(ev) -> bool:
+    if (ev.get('status') or '') in ('已完成', '已取消'):
+      return False
+    d = _deadline_of(ev)
+    return is_overdue(ev, d, now) and not overdue_exceeds_cap(d, now)
+
+  open_records = [] if dry_run else await _open_records()
+  open_rids = {r.get('_id') for r in open_records}
+
+  # 发前刷新：有「带来源 id 的未解决记录」需对账，或已有待发超时候选时，先回查群消息
+  # 用最新正文重算（挡住「编辑前已发出」：编辑把日期 typo 改正后可能不再超时）。没这些就零额外压力。
+  need_resync = (not dry_run) and (
+    any(r.get('source_message_ids') for r in open_records)
+    or any(_candidate(ev) and reminder_id(ev) not in open_rids for ev in events))
+  if need_resync:
+    try:
+      await resync_recent()
+      parsed, events = await _load()
+      deadlines = latest_planned_end(parsed)
+    except Exception as e:
+      logger.warning('[ChangeReminder] 发送前刷新群消息失败（用库内数据继续）: %s', e)
+
   summary['scanned'] = len(events)
 
   for ev in events:
     rid = reminder_id(ev)
-    deadline = (deadlines.get((build._base_key(ev), build._anchor(ev)))
-                or ev.get('planned_end'))
+    deadline = _deadline_of(ev)
     status = ev.get('status') or ''
 
     if status in ('已完成', '已取消'):
@@ -482,10 +570,8 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
         summary['resolved'] += 1
       continue
 
-    if not is_overdue(ev, deadline, now):
+    if not _candidate(ev):
       continue
-    if overdue_exceeds_cap(deadline, now):
-      continue  # 超期过久（默认 >24h）的历史单不发
     summary['overdue'] += 1
 
     if dry_run:
@@ -526,12 +612,54 @@ async def scan_once(now: datetime | None = None, dry_run: bool = False) -> dict:
   if dry_run:
     return summary
 
-  for rec in await _open_records():
+  # 对账：把「带 source_message_ids 的未解决记录」认回当前事件。报文被原地编辑改了日期/窗口
+  # → anchor 变 → rid 变 → 旧记录成孤儿（升级循环会一直升级它、完成判定永远捞不到），须主动撤销；
+  # 若更正后不再超时 = 当初是误报 → 发「更正」卡片作废。
+  resolved_rids: set[str] = set()
+  if open_records:
+    events_by_mid: dict[str, list[dict]] = {}
+    for ev in events:
+      for mid in ev.get('source_message_ids') or []:
+        events_by_mid.setdefault(mid, []).append(ev)
+    for rec in open_records:
+      mids = rec.get('source_message_ids') or []
+      if not mids:
+        continue
+      rid = rec.get('_id')
+      matched: list[dict] = []
+      seen: set[int] = set()
+      for mid in mids:
+        for ev in events_by_mid.get(mid, []):
+          if id(ev) in seen:
+            continue
+          seen.add(id(ev))
+          matched.append(ev)
+      # 同一变更窗口仍在（rid 未变）→ 交给正常逻辑（超时/完成/升级）
+      if matched and any(reminder_id(ev) == rid for ev in matched):
+        continue
+      if not matched:
+        await _mark_resolved(rid, '报文已撤回', now)
+        summary['reconciled'] += 1
+        resolved_rids.add(rid)
+        await _send_correction(rec, None, None, now, summary)
+        continue
+      still_overdue = any(is_overdue(ev, _deadline_of(ev), now) for ev in matched)
+      has_terminal = any((ev.get('status') or '') in ('已完成', '已取消') for ev in matched)
+      await _mark_resolved(rid, '报文已更正', now)
+      summary['reconciled'] += 1
+      resolved_rids.add(rid)
+      # 更正后不再超时、且没完成 → 原提醒是误报 → 作废并通知
+      if not still_overdue and not has_terminal:
+        await _send_correction(rec, matched[0], _deadline_of(matched[0]), now, summary)
+
+  for rec in open_records:
+    rid = rec.get('_id')
+    if rid in resolved_rids:
+      continue
     if rec.get('resolved_at') or rec.get('escalated_at') or rec.get('acked_at'):
       continue
     if not escalation_due(_parse_iso(rec.get('first_reminded_at')), now):
       continue
-    rid = rec.get('_id')
     ops = _ops_open_id()
     text = _escalation_dm(rec, now)
     try:

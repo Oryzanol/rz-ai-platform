@@ -29,7 +29,7 @@ from models.scheduled_task import RunStatus
 from service.scheduled_task import repository as repo
 from service.scheduled_task.report.common import _delta_text
 from service.scheduled_task.report import (
-  alarm_decision, alarm_link, highlights, impact, risks)
+  alarm_decision, alarm_link, highlights, impact, overdue, risks)
 from service.scheduled_task.report.narrate import narrate, summarize_details
 from service.scheduled_task.report.quality import assess_details
 from service.scheduled_task.report.render import (
@@ -239,18 +239,29 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
     # 代表单由统计层给出（`stats['detail_targets']`）：事件单＝按名称聚类的重复问题；
     # 故障单＝重复故障 + 设备类型 Top 补足（重复可能为 0）。周报优先放代表单，再补全量。
     targets = [str(n) for n in (stats.get('detail_targets') or [])[:_DETAIL_TOP_N] if n]
+    # 超时单（故障单专属，>6 小时）：第 8 章的接单人统计与 Top5 进展归纳都要详情里的
+    # 「受理人 / 处置过程」，故并入详情取数清单、并**优先**排在最前（周报内上限通常是
+    # 全量、月报只取 5 条，排前面才拿得到）。无超时单时为空列表，其余类型照旧。
+    overdue_nos = [str(r.get('ticketNo') or '').strip()
+                   for r in (stats.get('overdue') or {}).get('all') or []]
+    overdue_nos = [n for n in overdue_nos if n]
     if period == 'weekly':
       all_nos = [str(n).strip() for n in (stats.get('detail_all') or []) if str(n).strip()]
-      nos = list(dict.fromkeys(targets + all_nos))      # 保序去重，代表单优先
+      nos = list(dict.fromkeys(overdue_nos + targets + all_nos))  # 保序去重，超时单/代表单优先
       cap = max(1, int(settings.SCHEDULED_TASK_REPORT_WEEKLY_DETAIL_MAX))
       if len(nos) > cap:
-        logger.warning('周报详情 %d 个工单编号超过上限 %d，只取前 %d 个（代表单优先）',
+        logger.warning('周报详情 %d 个工单编号超过上限 %d，只取前 %d 个（超时单/代表单优先）',
                        len(nos), cap, cap)
         nos = nos[:cap]
       detail_max = len(nos)
     else:
-      nos = targets or [r['ticketNo'] for r in (stats.get('repeat') or [])[:_DETAIL_TOP_N]
-                        if r.get('ticketNo')]
+      base = [r['ticketNo'] for r in (stats.get('repeat') or [])[:_DETAIL_TOP_N]
+              if r.get('ticketNo')]
+      nos = list(dict.fromkeys(overdue_nos[:_DETAIL_TOP_N] + (targets or base)))
+      if len(nos) > _DETAIL_TOP_N:
+        logger.warning('月报详情 %d 个编号超过上限 %d，只取前 %d 个（超时单优先）',
+                       len(nos), _DETAIL_TOP_N, _DETAIL_TOP_N)
+        nos = nos[:_DETAIL_TOP_N]
       detail_max = _DETAIL_TOP_N
     if nos:
       t_fetch = time.time()
@@ -307,6 +318,12 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
                   '总结模板化 %d 条，未填总结 %d 条', n_q, details['quality']['specific_n'],
                   details['quality']['copy_n'], details['quality']['vague_reason_n'],
                   details['quality']['boilerplate_n'], details['quality']['no_summary_n'])
+
+    # 超时单分析（故障单专属）：接单人统计（确定性）+ Top5 进展归纳（一次 LLM 调用）。
+    # 超时清单来自列表（`stats['overdue']`），受理人与故障进展来自上面并入的详情。
+    # 整段 fail-open：失败只记日志，渲染层见不到该键就不出本块，报告照出。
+    if spec.ticket == 'breakdown':
+      details['overdue'] = await overdue.analyze(stats, details)
 
     # 风险分析（确定性）：按各类型关键指标分级，给「建议排查方向」；改进项优先对应到
     # 其中 高/中 等级的风险项，避免每章硬凑建议。不新增取数、不新增 LLM 调用。

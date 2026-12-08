@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUpRight, CalendarClock, CalendarRange, ClipboardList, type LucideIcon } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
 import { Card, CardContent } from '@/components/ui/card';
+import { useAuthStore } from '@/stores/authStore';
 
 type OpsEntry = {
   href: string;
@@ -10,6 +11,7 @@ type OpsEntry = {
   metric: string;
   icon: LucideIcon;
   tone: string;
+  perm: string;
 };
 
 const entries: OpsEntry[] = [
@@ -20,6 +22,7 @@ const entries: OpsEntry[] = [
     metric: '6 园区 · 按自然日',
     icon: CalendarClock,
     tone: 'bg-chart-3/15 text-chart-3',
+    perm: 'ai:change_notice',
   },
   {
     href: '/ops/incident-stats',
@@ -28,6 +31,7 @@ const entries: OpsEntry[] = [
     metric: '全部园区合并 · 按班次',
     icon: ClipboardList,
     tone: 'bg-primary/10 text-primary',
+    perm: 'ai:incident_stats',
   },
   {
     href: '/ops/change-forecast',
@@ -36,17 +40,21 @@ const entries: OpsEntry[] = [
     metric: '全部园区 · 每小时刷新 · 每日19点推送',
     icon: CalendarRange,
     tone: 'bg-chart-2/15 text-chart-2',
+    perm: 'ai:change_forecast',
   },
 ];
 
 export default function OpsPage() {
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const visibleEntries = entries.filter((entry) => hasPermission(entry.perm));
+
   return (
     <PlatformShell
       title="日常运维"
       description="园区运维数据的日常统计与预报入口，数据来自飞书园区群消息与综合管理平台"
     >
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {entries.map((entry) => {
+        {visibleEntries.map((entry) => {
           const Icon = entry.icon;
           return (
             <Link key={entry.href} to={entry.href} className="group">

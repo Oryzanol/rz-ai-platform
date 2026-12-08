@@ -49,11 +49,11 @@ def _rest_client():
 
 
 async def _main(which: str) -> int:
-  chat = config.push_chat_id()
-  if not chat:
+  chats = config.push_chat_ids()
+  if not chats:
     print('未配置 CHANGE_FORECAST_PUSH_CHAT_ID，退出')
     return 1
-  print(f'目标群: {chat}')
+  print(f'目标群: {", ".join(chats)}')
   # 注入 REST 客户端，让 create_file 复用同一条发送链路（不启动 WS）。
   feishu_client._api_client = _rest_client()
   # 预报取数走统一平台层（mgmt 能力），需先按开关注册平台（正常启动时由 lifespan 完成）。
@@ -63,12 +63,14 @@ async def _main(which: str) -> int:
 
   if which in ('forecast', 'both'):
     full = await workflow.generate_snapshot()
-    payload = await workflow._push_forecast(chat, full)
-    print(f'变更预报已推送 total={payload.get("total")} date={payload.get("day")}')
+    payload = await workflow._push_forecast(chats, full)
+    print(f'变更预报已推送 total={payload.get("total")} date={payload.get("day")} '
+          f'pushed={payload.get("pushed")} failed={payload.get("failed")}')
 
   if which in ('stats', 'both'):
-    stats = await workflow._push_change_stats(chat)
-    print(f'变更统计已推送 rows={stats["rows"]} label={stats["label"]}')
+    stats = await workflow._push_change_stats(chats)
+    print(f'变更统计已推送 rows={stats["rows"]} label={stats["label"]} '
+          f'pushed={stats.get("pushed")} failed={stats.get("failed")}')
 
   return 0
 

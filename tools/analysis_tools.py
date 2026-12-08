@@ -23,7 +23,9 @@ import shutil
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from langchain.tools import tool
 from langchain_core.runnables.config import RunnableConfig
@@ -572,6 +574,7 @@ async def analysis_load(
   page = 1
   truncated = False
   total: int | None = None
+  scope: dict | None = None
   while True:
     if len(records) >= max_rows:
       truncated = True
@@ -581,6 +584,10 @@ async def analysis_load(
       'page': str(page),
       'page_size': str(page_size),
     }, on_behalf_of=get_current_user_id())
+    # 范围披露：聚合 / 单部门兜底结果都带 `_query_scope`（聚合首页即全量、total=行数，
+    # 循环会立刻 break；单部门 fallback 也带）。只取首页一次，透传给模型如实说明范围。
+    if scope is None and isinstance(resp, dict):
+      scope = resp.get('_query_scope')
     page_records, _ = _extract_records(resp)
     if not page_records:
       break
@@ -617,9 +624,17 @@ async def analysis_load(
   shapes = _render_shapes(info.get('column_roles') or {})
   if shapes:
     info['analysis_shapes'] = shapes
+  # 范围披露透传给模型（聚合 `{all_depts:true, dept:'全部 N 个部门'}` / 单部门兜底
+  # `{fallback:true, dept:<名>}`），对应工作原则 14；并在 note 开头点明实际范围。
+  scope_prefix = ''
+  if scope:
+    info['_query_scope'] = scope
+    if scope.get('dept'):
+      scope_prefix = f'本次查询实际范围：{scope["dept"]}。'
   # 刻意不在这里发 records_url：卡片 URL 与「整理视图」强绑定——只有 analysis_exec 把
   # view.csv 整理好后才发。否则模型拿到 URL 就能跳过整理直接出卡，表格全是英文原始列名。
   info['note'] = (
+    scope_prefix +
     '数据已物化到沙箱，原始记录未进入上下文。'
     '**注意字段类型（见返回的 dtypes）**：状态/专业/级别等编码列在数据里是**整数**（int64），'
     '写 code→中文 的映射时 key 要用整数（{1: ...}），或先 astype(str) 再 map——'
@@ -904,6 +919,8 @@ _DETAIL_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {
     ('设备类型', 'ticketContent.breakdownEquipmentType'),
     ('设备品牌', 'ticketContent.equipmentBrand'),
     ('设备型号', 'ticketContent.equipmentModel'),
+    ('受理人', '__handler__'),
+    ('处置时间线', '__timeline__'),
     ('处置过程', 'executeDetails.executeContentList', 'describe'),
     ('原因分析', 'executeDetails.executeContentList', 'reasonAnalysis'),
     ('处置总结', 'executeDetails.executeContentList', 'summarize'),
@@ -1008,11 +1025,110 @@ def _flatten_detail(obj: dict) -> dict:
   return trimmed
 
 
+# 受理人候选路径（详情接口实测字段名未在列表侧体现，按常见命名容错取值；全空留空，不臆造）
+_HANDLER_PATHS = (
+  'ticketContent.acceptUserName', 'ticketContent.receiveUserName',
+  'ticketContent.handleUserName', 'ticketContent.dealUserName',
+  'ticketContent.receiverName', 'ticketContent.operatorName',
+  'ticketContent.acceptUser.name', 'ticketContent.receiver.name',
+  'ticketContent.handler.name', 'ticketContent.dealUser.name',
+  'acceptUserName', 'receiveUserName',
+)
+_HANDLER_LIST_KEYS = ('executor', 'executorName', 'handler', 'operatorName',
+                      'operator', 'dealUser', 'acceptUser', 'receiver')
+
+
+def _extract_handler(resp: dict) -> str:
+  """从详情响应里尽力取「受理人」姓名；取不到返回空串（不拿发起人/审批人替代）。"""
+  # 故障详情实测：受理人是对象数组 ticketContent.accepter[].name（权威来源）
+  accepter = _dig(resp, 'ticketContent.accepter')
+  if isinstance(accepter, list):
+    names = [str(d.get('name') or d.get('userName')).strip() for d in accepter
+             if isinstance(d, dict) and (d.get('name') or d.get('userName'))]
+    names = [n for n in names if n]
+    if names:
+      return '、'.join(names)
+  # 以下旧猜测路径保留（命不中就跳过，不改既有行为）
+  for path in _HANDLER_PATHS:
+    v = _dig(resp, path)
+    if v:
+      return str(v)
+  lst = _dig(resp, 'executeDetails.executeContentList')
+  if isinstance(lst, list):
+    for d in lst:
+      if not isinstance(d, dict):
+        continue
+      for key in _HANDLER_LIST_KEYS:
+        v = d.get(key)
+        if isinstance(v, dict):
+          v = v.get('name') or v.get('userName')
+        if v:
+          return str(v)
+  return ''
+
+
+_TIMELINE_MAX = 2000   # 时间线整体上限：有序链路，截尾会丢闭环结论，给足预算
+
+
+def _fmt_timeline_time(v) -> str:
+  """处置时间点格式化：epoch 毫秒 → 东八区 `%m-%d %H:%M`；已是字符串原样；解析不出留空。"""
+  if v is None or v == '':
+    return ''
+  if isinstance(v, (int, float)) and not isinstance(v, bool):
+    try:
+      return datetime.fromtimestamp(float(v) / 1000, ZoneInfo('Asia/Shanghai')) \
+        .strftime('%m-%d %H:%M')
+    except (ValueError, OSError, OverflowError):
+      return ''
+  s = str(v).strip()
+  if not s.isdigit():
+    return s
+  try:
+    return datetime.fromtimestamp(int(s) / 1000, ZoneInfo('Asia/Shanghai')) \
+      .strftime('%m-%d %H:%M')
+  except (ValueError, OSError, OverflowError):
+    return s
+
+
+def _timeline_who(v) -> str:
+  """处置人：字符串直接取；对象取 name/userName。"""
+  if isinstance(v, dict):
+    v = v.get('name') or v.get('userName')
+  return str(v).strip() if v else ''
+
+
+def _extract_breakdown_timeline(resp: dict) -> str:
+  """从故障详情 `executeDetails.executeProgressList` 抽出「时间 处理人：内容」有序时间线。
+
+  这是把超时"卡在哪一段"讲清楚的唯一结构（处置过程/原因/总结都是无时间的纯文本）。
+  取不到返回空串（不臆造）。按 `index` 排序，换行连接，整体截到 `_TIMELINE_MAX`。
+  """
+  items = _dig(resp, 'executeDetails.executeProgressList')
+  if not isinstance(items, list):
+    return ''
+  rows = []
+  for it in items:
+    if not isinstance(it, dict):
+      continue
+    content = str(it.get('content') or '').strip()
+    if not content:
+      continue
+    when = _fmt_timeline_time(it.get('processingTime'))
+    who = _timeline_who(it.get('handlerUser'))
+    lead = ' '.join(x for x in (when, who) if x)
+    rows.append((it.get('index'), f'{lead}：{content}' if lead else content))
+  if all(isinstance(idx, (int, float)) and not isinstance(idx, bool) for idx, _ in rows):
+    rows.sort(key=lambda r: r[0])   # index 全为数值才按它排序，否则保留接口返回顺序
+  return '\n'.join(text for _idx, text in rows)[:_TIMELINE_MAX]
+
+
 def _pick_detail_fields(detail_cap: str, resp: dict) -> dict:
   """按白名单抽字段；未登记的工单类型走通用裁剪。
 
   白名单条目可带**第 3 项 join 键**：路径取到 `list[dict]` 时，逐条取该子字段拼接
   （详情里的处置过程/原因分析/备件清单都是这种形状，`_dig` 直接取值只能得到整串 repr）。
+  路径为特殊值 `__handler__` 时走多候选容错提取（受理人字段名不稳定）；
+  `__timeline__` 时抽「时间 处理人：内容」有序时间线（自带长度上限，不套 600 截断）。
   """
   spec = _DETAIL_FIELDS.get(detail_cap)
   if not spec:
@@ -1020,8 +1136,17 @@ def _pick_detail_fields(detail_cap: str, resp: dict) -> dict:
   picked: dict = {}
   for entry in spec:
     label, path = entry[0], entry[1]
-    join_key = entry[2] if len(entry) > 2 else ''
-    v = _dig(resp, path)
+    if path == '__handler__':
+      v = _extract_handler(resp)
+      join_key = ''
+    elif path == '__timeline__':
+      v = _extract_breakdown_timeline(resp)
+      if v:
+        picked[label] = v      # 直接落、绕开下方 [:600] 截断（时间线已自带上限）
+      continue
+    else:
+      join_key = entry[2] if len(entry) > 2 else ''
+      v = _dig(resp, path)
     if join_key and isinstance(v, list):
       parts = [str(d.get(join_key)) for d in v
                if isinstance(d, dict) and d.get(join_key)]

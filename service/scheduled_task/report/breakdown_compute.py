@@ -91,10 +91,47 @@ def _dept_duration(frame: pd.DataFrame, minutes: list) -> dict:
   return out
 
 
+def _overdue_rows(df: pd.DataFrame, minutes: list, lv_col: str, threshold: int) -> list[dict]:
+  """处理时长超 `threshold` 分钟的单，按时长降序（Top5 与附录全量共用同一份）。
+
+  `minutes` 与 `df` 行对齐（同源 `faultHandlingTime` 解析）；发生时间按东八区格式化。
+  """
+  if not len(df) or not minutes or len(minutes) != len(df):
+    return []
+  oc_str = [''] * len(df)
+  if 'occurrenceTime' in df.columns:
+    dt = pd.to_datetime(df['occurrenceTime'], unit='ms', utc=True, errors='coerce')
+    oc_str = dt.dt.tz_convert('Asia/Shanghai').dt.strftime('%Y-%m-%d %H:%M').fillna('').tolist()
+  lv = df[lv_col] if lv_col in df.columns else pd.Series([None] * len(df))
+  rows = []
+  for i, m in enumerate(minutes):
+    if m is None or m <= threshold:
+      continue
+    r = df.iloc[i]
+    raw_lv = lv.iloc[i]
+    try:
+      lvl = f'{int(raw_lv)}级'
+    except (TypeError, ValueError):
+      lvl = '' if raw_lv is None or pd.isna(raw_lv) else str(raw_lv)
+    rows.append({
+      'ticketNo': str(r.get('ticketNo') or ''),
+      'projectName': str(r.get('projectName') or '')[:40],
+      'equipmentType': str(r.get('breakdownEquipmentType') or ''),
+      'company': str(r.get('companyName') or ''),
+      'dc': str(r.get('dc') or ''),
+      'level': lvl,
+      'occurred': oc_str[i],
+      'minutes': round(float(m), 1),
+      'readable': _human_minutes(float(m)),
+    })
+  rows.sort(key=lambda x: (-x['minutes'], x['ticketNo']))
+  return rows
+
+
 # 综合评分维度（0~100）：故障单关注"量、处理快、闭环、不重复、高危不压手"
 _SCORE_DIMS = (
   ('规模控制', '单量较上一期增长按增幅扣分，持平或下降满分（无上期基数不扣分）。'),
-  ('处理时效', '故障处理时长不超过 24 小时的单占比。'),
+  ('处理时效', '故障处理时长不超过 6 小时的单占比。'),
   ('闭环质量', '故障关闭率与非驳回率加权（关闭率 60%，非驳回 40%）。'),
   ('重复故障管控', '未落在重复故障簇（同类设备同一地点）中的单占比。'),
   ('高危故障管控', '4 级及以上且未关闭的故障占比越低分越高。'),
@@ -111,7 +148,7 @@ def _score_inputs(df: pd.DataFrame, lv_col: str) -> dict:
   risk = _build_risk(df, minutes, lv_col, repeat) if total else {'high_open_n': 0}
   return {
     'total': total,
-    'over_1d_rate': (_pct(sum(1 for m in valid if m > 1440), len(valid))
+    'over_6h_rate': (_pct(sum(1 for m in valid if m > 360), len(valid))
                      if valid else None),
     'closed_rate': _pct(int((df['stage'] == 5).sum()) if 'stage' in df.columns else 0,
                         total),
@@ -125,7 +162,7 @@ def _score_inputs(df: pd.DataFrame, lv_col: str) -> dict:
 def _scores(metrics: dict, prev_total: int) -> dict:
   return {
     '规模控制': _scale_score(metrics['total'], prev_total),
-    '处理时效': _rate_score(metrics['over_1d_rate']),
+    '处理时效': _rate_score(metrics['over_6h_rate']),
     '闭环质量': 0.6 * metrics['closed_rate'] + 0.4 * (100 - metrics['reject_rate']),
     '重复故障管控': 100.0 - metrics['repeat_rate'],
     '高危故障管控': 100.0 - metrics['high_open_rate'],
@@ -281,9 +318,9 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
       'approve_valid': len(acc_valid),
       'approve_p50': round(float(pd.Series(acc_valid).quantile(0.5)), 1) if acc_valid else None,
       'approve_p90': round(float(pd.Series(acc_valid).quantile(0.9)), 1) if acc_valid else None,
-      # 超 24 小时未处理完的占比（比事件单的"验收超时率"更贴切，故障有自己的时长）
-      'over_1d_n': int((s > 1440).sum()),
-      'over_1d_rate': _pct(int((s > 1440).sum()), len(s)),
+      # 超 6 小时未处理完的占比（比事件单的"验收超时率"更贴切，故障有自己的时长）
+      'over_6h_n': int((s > 360).sum()),
+      'over_6h_rate': _pct(int((s > 360).sum()), len(s)),
       'timeout_n': None, 'timeout_base': 0, 'timeout_rate': None,
     })
     lv_of = df_cur[lv_col] if lv_col in df_cur.columns else pd.Series([None] * total)
@@ -302,11 +339,40 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
                    'hist': {'labels': list(_DUR_BIN_LABELS),
                             'counts': [0] * len(_DUR_BIN_LABELS)},
                    'approve_valid': 0, 'approve_p50': None, 'approve_p90': None,
-                   'over_1d_n': 0, 'over_1d_rate': None,
+                   'over_6h_n': 0, 'over_6h_rate': None,
                    'timeout_n': None, 'timeout_base': 0, 'timeout_rate': None,
                    'by_level': {}, 'by_level_stat': {}})
-  # 各园区「处理 vs 验收」（第 8 章对比柱）：不管处理时长是否可得都算——能得几项算几项
-  accept['compare'] = _park_duration_compare(df_cur, minutes, acc_minutes)
+  # 超时单清单（第 8 章 Top5 + 附录全量；纯列表数据、不依赖详情）
+  overdue = {}
+  if valid:
+    overdue_rows = _overdue_rows(df_cur, minutes, lv_col, 360)
+    n = len(overdue_rows)
+    if n:
+      # 超时单按维度聚合：全国口径按园区（`companyName`），单园区口径按部门（`dc`）。
+      # 供第 8 章出「超时集中在哪」的分布图（数量 + 超时率双指标）。
+      nationwide = 'companyName' in df_cur.columns
+      gcol = 'companyName' if nationwide else 'dc'
+      gkey, glabel = ('company', '园区') if nationwide else ('dc', '部门')
+      gvals = df_cur[gcol] if gcol in df_cur.columns else pd.Series([None] * len(df_cur))
+      # 各组有效时长单量（超时率分母）：与超时单同一分组键、同一归一（空 → 未标注）
+      base_agg: dict[str, int] = {}
+      for i, m in enumerate(minutes):
+        if m is None:
+          continue
+        g = str(gvals.iloc[i] or '').strip() or '未标注'
+        base_agg[g] = base_agg.get(g, 0) + 1
+      agg: dict[str, int] = {}
+      for r in overdue_rows:
+        g = str(r.get(gkey) or '').strip() or '未标注'
+        agg[g] = agg.get(g, 0) + 1
+      by_group = sorted(({'name': k, 'count': v, 'base': base_agg.get(k, 0),
+                          'rate': _pct(v, base_agg[k]) if base_agg.get(k) else None}
+                         for k, v in agg.items()),
+                        key=lambda x: (-x['count'], x['name']))
+      overdue = {'threshold_min': 360, 'n': n, 'base': len(valid),
+                 'rate': _pct(n, len(valid)), 'severe': overdue_rows[:5],
+                 'all': overdue_rows, 'all_count': n, 'nationwide': nationwide,
+                 'group_label': glabel, 'by_group': by_group}
 
   # 设备类型 × 处理时长（第 6 章散点：x=单量, y=P50 处理时长 → 治理优先级 = 高频且高耗时）
   scatter = []
@@ -336,8 +402,8 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   repeat = _repeat_by_equipment(df_cur)   # 口径见函数 docstring
   repeat_n = sum(r['count'] for r in repeat)
   quality = {
-    'over_1d_rate': accept.get('over_1d_rate'),
-    'over_1d_n': accept.get('over_1d_n'),
+    'over_6h_rate': accept.get('over_6h_rate'),
+    'over_6h_n': accept.get('over_6h_n'),
     'reject_n': reject_n,
     'reject_rate': _pct(reject_n, total),
     'closed_n': closed_n,
@@ -395,7 +461,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   if 'companyName' in df_cur.columns and lv_col in df_cur.columns and len(df_cur):
     extras['各园区级别构成'] = _park_level_extras(df_cur, df_cur[lv_col])
   if valid:
-    tiers = _timeout_tiers(df_cur, minutes, SPECIALTY_LABEL)
+    tiers = _timeout_tiers(df_cur, minutes, SPECIALTY_LABEL, first=('>6 小时', 360))
     if tiers:
       extras['超时分档'] = tiers
   if prev_total:
@@ -426,7 +492,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
                    f'{park[0]["name"][:6]} 等前 2 个园区'}
                   if len(park) >= 2 else {'value': '—', 'sub': '无数据'}),
     'p90_duration': ({'value': accept['readable'].get('p90', '—'),
-                      'sub': f"超 1 天 {accept['over_1d_n']} 单（{accept['over_1d_rate']}%）"}
+                      'sub': f"超 6 小时 {accept['over_6h_n']} 单（{accept['over_6h_rate']}%）"}
                      if accept.get('available') else {'value': '—', 'sub': '处理时长未回填'}),
     'equipment_top': ({'value': equipment['pareto'][0]['name'][:6],
                        'sub': f"{equipment['pareto'][0]['count']} 单（{equipment['pareto'][0]['pct']}%）"
@@ -443,6 +509,8 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     'dept': dept, 'accept': accept, 'dc_level': dc_level, 'quality': quality,
     'repeat': repeat, 'risk': risk, 'kpi': kpi, 'extras': extras,
     'scorecard': scorecard,
+    # 超时单（>6 小时）：第 8 章 Top5 + 附录全量；无超时则不带该键（渲染层按 .get('n') 门控）
+    **({'overdue': overdue} if overdue else {}),
     # 第 10 章要取详情的代表单（工作流按它去 fetch_row_details）
     'detail_targets': _detail_targets(df_cur, repeat, equipment),
     'detail_all': (_all_ticket_nos(df_cur)
@@ -509,32 +577,6 @@ def _repeat_by_equipment(df: pd.DataFrame) -> list[dict]:
                 '集中机房': dcs[0] if dcs else '', '集中机房单数': cnt,
                 'ticketNo': tickets[0] if tickets else ''})
   return out
-
-
-def _park_duration_compare(df: pd.DataFrame, minutes: list, acc_minutes: list,
-                           min_n: int = 3) -> list[dict]:
-  """各园区「处理时长 P50 vs 验收时长 P50」—— 第 8 章对比柱（卡在处理还是卡在验收）。
-
-  验收时长**经常未回填**：某园区没有验收样本时 `验收P50=None`，图/表按可得项渲染，不编。
-  样本 < `min_n` 的园区不参与排名（与其余"按部门"口径一致）。
-  """
-  if 'companyName' not in df.columns:
-    return []
-  n = len(df)
-  handle = minutes if len(minutes) == n else [None] * n
-  approve = acc_minutes if len(acc_minutes) == n else [None] * n
-  w = pd.DataFrame({'园区': df['companyName'].values, '处理': handle, '验收': approve})
-  w = w.dropna(subset=['园区'])
-  out = []
-  for name, sub in w.groupby('园区'):
-    h = sub['处理'].dropna()
-    if len(h) < min_n:
-      continue
-    a = sub['验收'].dropna()
-    out.append({'园区': str(name), '单数': int(len(h)),
-                '处理P50': round(float(h.quantile(.5)), 1),
-                '验收P50': round(float(a.quantile(.5)), 1) if len(a) else None})
-  return sorted(out, key=lambda r: r['园区'])
 
 
 def _build_risk(df: pd.DataFrame, minutes: list, lv_col: str, repeat: list[dict]) -> dict:
@@ -717,24 +759,40 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   _int_ticks(ax)
   _emit(fig, '07_duration_hist', plt, rz_save)
 
-  # 图 8 各园区「处理 vs 验收」P50（对比柱）—— 回答"卡在处理还是卡在验收"。
-  # 验收常未回填：缺项的园区验收柱留空（nan 不绘制），不画 0 假装有数据。
-  cmp = stats['accept'].get('compare') or []
-  if cmp:
-    fig, ax = plt.subplots()
-    names = [r['园区'] for r in cmp]
-    xs = range(len(names))
-    width = _bar_width(len(names), 2)
-    cur_off, prev_off = _bar_offsets(len(names), 2)
-    ax.bar([x + cur_off for x in xs], [r['处理P50'] for r in cmp], width=width,
-           label='处理时长', color=_CUR)
-    ax.bar([x + prev_off for x in xs],
-           [r['验收P50'] if r['验收P50'] is not None else float('nan') for r in cmp],
-           width=width, label='验收时长', color=_PREV)
-    ax.set_xticks(list(xs)), ax.set_xticklabels(names, rotation=15)
-    ax.set_ylabel('时长 P50（分钟）')
-    _legend_below(ax)
-    _emit(fig, '08_duration_compare', plt, rz_save)
+  # 图「超时工单分布」（第 8 章）：全国按园区、单园区按部门 —— 一眼看超时集中在哪。
+  # 双指标但**分两张并排小图**（不叠双轴）：左「超时单数」蓝条（整数计数轴），右「超时率」
+  # 绿条（0~100%），共享公司名 y 轴。两个量纲各占一条轴、各自可比 —— 单数与百分比并排比
+  # 长短是无效比较（同一行谁长取决于刻度），双轴会误导，故拆开。某组无有效时长样本时该组
+  # 比例留空（nan 不绘制）；全为 None 时只画左图。
+  info = stats.get('overdue') or {}
+  og = info.get('by_group') or []
+  if og:
+    glabel = info.get('group_label') or ''
+    rows = og[::-1]                               # barh 自下而上 → 数量最多在最上
+    ys = list(range(len(rows)))
+    labels = [r['name'] for r in rows]
+    counts = [r['count'] for r in rows]
+    has_rate = any(r.get('rate') is not None for r in rows)
+    height = max(3.4, 0.6 * len(rows) + 2.0)
+    if has_rate:
+      fig, (axc, axr) = plt.subplots(1, 2, figsize=(8.4, height), sharey=True)
+    else:
+      fig, axc = plt.subplots(figsize=(8.4, height))
+      axr = None
+    bw = _bar_width(len(rows))
+    axc.barh(ys, counts, height=bw, color=_MAIN)
+    axc.set_yticks(ys)
+    axc.set_yticklabels(labels)
+    if glabel:
+      axc.set_ylabel(glabel)
+    axc.set_xlabel('超时单数')
+    _int_ticks(axc, 'x')
+    if axr is not None:
+      rates = [r['rate'] if r.get('rate') is not None else float('nan') for r in rows]
+      axr.barh(ys, rates, height=bw, color=_DOWN)
+      axr.set_xlim(0, 100)
+      axr.set_xlabel('超时率（%）')
+    _emit(fig, '10_overdue_group', plt, rz_save)
 
 
 def main(plt, rz_save, rz_heat=(), rz_level=()) -> None:

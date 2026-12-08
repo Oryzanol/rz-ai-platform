@@ -19,6 +19,14 @@ const AVAILABLE_PERMISSIONS = [
   { id: 'ai:knowledge', name: '知识库管理', desc: '知识库文档上传、管理、检索' },
   { id: 'ai:video', name: '视频生成', desc: 'PPT 转视频、数字人播报' },
   { id: 'ai:agent', name: 'AI Agent 对话', desc: '对话式运维助手：知识检索、平台数据查询、数据分析出图' },
+  { id: 'ai:analysis_report', name: '分析报告', desc: '六类工单自动生成周报/月报，全国与园区级共享查看' },
+  { id: 'ai:change_notice', name: '日常运维 · 变更统计', desc: '园区群每日变更通知按自然日汇总' },
+  { id: 'ai:incident_stats', name: '日常运维 · 事件统计', desc: '飞书园区群事件通报按班次汇总' },
+  { id: 'ai:change_forecast', name: '日常运维 · 变更预报', desc: '综合管理平台变更单未来 7 天预报' },
+  { id: 'ai:compliance_alarm', name: '合规检查 · 告警不合规', desc: '按班次核对告警响应、关单与重复' },
+  { id: 'ai:doc_update', name: '合规检查 · 文档更新', desc: '每月平台资料更新检查' },
+  { id: 'ai:infrared_quality', name: '合规检查 · 红外质量检测', desc: '红外巡检图片质量检测' },
+  { id: 'ai:drill_audit', name: '合规检查 · 应急演练审查', desc: '演练记录与 EOP 合规比对' },
 ];
 
 const PERM_LABELS: Record<string, string> = {
@@ -28,6 +36,14 @@ const PERM_LABELS: Record<string, string> = {
   'ai:fire_safety': '消防配置',
   'ai:video': '视频生成',
   'ai:agent': 'AI Agent 对话',
+  'ai:analysis_report': '分析报告',
+  'ai:change_notice': '日常运维 · 变更统计',
+  'ai:incident_stats': '日常运维 · 事件统计',
+  'ai:change_forecast': '日常运维 · 变更预报',
+  'ai:compliance_alarm': '合规检查 · 告警不合规',
+  'ai:doc_update': '合规检查 · 文档更新',
+  'ai:infrared_quality': '合规检查 · 红外质量检测',
+  'ai:drill_audit': '合规检查 · 应急演练审查',
   'scheduled_task:manage': '定时任务管理',
   'system:admin': '系统管理',
 };

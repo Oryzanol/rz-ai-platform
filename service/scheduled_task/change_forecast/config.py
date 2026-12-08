@@ -33,9 +33,24 @@ def park_chat_map() -> dict[str, str]:
   return feishu.change_park_chats()
 
 
+def push_chat_ids() -> list[str]:
+  """推送目标群：`CHANGE_FORECAST_PUSH_CHAT_ID` 可逗号/中文逗号分隔多群，保序去重、去空。
+
+  为空则返回 `[]`（不推送，**不回退逐园区群**）。
+  """
+  raw = (getattr(settings, 'CHANGE_FORECAST_PUSH_CHAT_ID', '') or '').strip()
+  ids: list[str] = []
+  for part in raw.replace('，', ',').split(','):
+    chat = part.strip()
+    if chat and chat not in ids:
+      ids.append(chat)
+  return ids
+
+
 def push_chat_id() -> str:
-  """推送专用群（变更通报测试群）；为空则不推送（**不回退逐园区群**）。"""
-  return (getattr(settings, 'CHANGE_FORECAST_PUSH_CHAT_ID', '') or '').strip()
+  """兼容旧调用：返回首个推送群（无则空串）。多群请用 `push_chat_ids()`。"""
+  ids = push_chat_ids()
+  return ids[0] if ids else ''
 
 
 def cron_daily() -> str:

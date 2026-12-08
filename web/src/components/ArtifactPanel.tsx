@@ -37,7 +37,16 @@ export function ArtifactPanel() {
   const panelRef = useRef<HTMLDivElement>(null);
 
   const handleDownload = useCallback(() => {
-    if (active) downloadArtifact(active.url.replace(/^\/api\/v1/, ''), active.name);
+    if (!active) return;
+    const rel = active.url.replace(/^\/api\/v1/, '');
+    if (active.type === 'records') {
+      // 交互表格的数据源 /records 默认返回 JSON；追加 format=xlsx 让服务端出 Excel
+      const url = rel + (rel.includes('?') ? '&' : '?') + 'format=xlsx';
+      const base = (active.name || '表格').replace(/\.[^.]+$/, '');
+      downloadArtifact(url, `${base}.xlsx`);
+      return;
+    }
+    downloadArtifact(rel, active.name);
   }, [active]);
 
   // 提取每个看板 HTML 的 <title> 作区分标题（失败回退文件名）
@@ -150,7 +159,7 @@ export function ArtifactPanel() {
           <button
             onClick={handleDownload}
             className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-            data-tip="下载"
+            data-tip={active.type === 'records' ? '导出 Excel' : '下载'}
           >
             <Download className="size-4" />
           </button>

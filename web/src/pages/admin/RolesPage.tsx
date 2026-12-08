@@ -16,6 +16,14 @@ const ALL_PERMISSIONS = [
   'ai:fire_safety',
   'ai:video',
   'ai:agent',
+  'ai:analysis_report',
+  'ai:change_notice',
+  'ai:incident_stats',
+  'ai:change_forecast',
+  'ai:compliance_alarm',
+  'ai:doc_update',
+  'ai:infrared_quality',
+  'ai:drill_audit',
   'scheduled_task:manage',
 ];
 

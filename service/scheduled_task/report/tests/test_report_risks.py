@@ -94,7 +94,7 @@ def test_below_threshold_keeps_rows_with_dash():
 
 def test_breakdown_quality_and_extra_rows_order():
   stats = {'total': 100,
-           'quality': {'over_1d_rate': 45, 'over_1d_n': 45,
+           'quality': {'over_6h_rate': 45, 'over_6h_n': 45,
                        'reject_rate': 5, 'reject_n': 5,
                        'closed_n': 85, 'closed_rate': 85,
                        'repeat_n': 12},
@@ -102,10 +102,10 @@ def test_breakdown_quality_and_extra_rows_order():
   got = R.evaluate(stats, BREAKDOWN_SPEC)
   names = [r['风险项'] for r in got['rows']]
   # 三行质量按声明顺序在前（未达阈值记「—」），补充项按高→中排在其后
-  assert names == ['超 1 天未处理完占比', '驳回率', '关闭率',
+  assert names == ['处理超时占比', '驳回率', '关闭率',
                    '高风险未关闭故障', '重复故障占比'], names
   rows = _by_name(got['rows'])
-  assert rows['超 1 天未处理完占比']['等级'] == '高'   # 45% ≥40%
+  assert rows['处理超时占比']['等级'] == '高'   # 45% ≥30%
   assert rows['驳回率']['等级'] == '—'                # 5% 未达中阈值
   assert rows['关闭率']['等级'] == '中'               # 85% → 80~90 区间（越低越差）
   assert rows['关闭率']['判据'] == '<80% 高 / 80–90% 中 / ≥90% 不列'
@@ -120,7 +120,7 @@ def test_extra_rows_capped_but_quality_rows_not():
            'quality': {'timeout_rate': 55, 'reject_rate': 25, 'repeat_rate': 40}}
   assert len(R.evaluate(event, EVENT_SPEC)['rows']) == 3
   breakdown = {'total': 100,
-               'quality': {'over_1d_rate': 45, 'reject_rate': 25, 'closed_rate': 50,
+               'quality': {'over_6h_rate': 45, 'reject_rate': 25, 'closed_rate': 50,
                            'repeat_n': 30},
                'risk': {'high_open_n': 9}, 'repeat': [{'name': 'X', 'count': 30}]}
   got = R.evaluate(breakdown, BREAKDOWN_SPEC)

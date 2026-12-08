@@ -33,6 +33,15 @@ _APPENDIX_TITLE = '附录　本期工单详情'
 _REPEAT_APPENDIX_SHORT = '重复问题与关联告警'
 _REPEAT_APPENDIX_TITLE = f'附录　{_REPEAT_APPENDIX_SHORT}'
 
+# 第 8 章超时清单（故障单，>6 小时）：全量清单随周期增长，正文只留 Top5/接单人/归纳，
+# 完整清单放附录、正文给指路句（与重复清单同一形态）。
+_OVERDUE_APPENDIX_SHORT = '超时工单清单'
+_OVERDUE_APPENDIX_TITLE = f'附录　{_OVERDUE_APPENDIX_SHORT}'
+
+# 全部超时单的逐单故障进展详情（体量大）：放附录、正文只留跳转链接（进展分析已上移正文）。
+_OVERDUE_PROGRESS_SHORT = '超时故障单故障进展详情'
+_OVERDUE_PROGRESS_TITLE = f'附录　{_OVERDUE_PROGRESS_SHORT}'
+
 # 月度专属术语：对应内容只在月报出现（节奏图 `monthly_only`），周报第 13 章不列
 _MONTHLY_ONLY_TERMS = frozenset({'周内节奏'})
 
@@ -79,21 +88,32 @@ def _card(label: str, value: str, sub: str) -> str:
 
 
 def _table(headers: list[str], rows: list[list], nowrap_from: int | None = None,
-           nowrap_cols: tuple[int, ...] = ()) -> str:
+           nowrap_cols: tuple[int, ...] = (), col_widths: list[str] | None = None,
+           table_style: str = '') -> str:
   """`nowrap_from=N` 时第 N 列起的单元格不折行（口径列很长时数值列会被挤成「1.9 小/时」）；
   `nowrap_cols` 指定**单列**（后缀式覆盖不到首列 —— 全国逐单表前置的「园区」列曾被挤成一字一行）。
 
+  `col_widths`（列宽百分比列表）+ `table_style` 用于**列多且各列都长**的表：自动布局会把
+  剩余列挤成一字一行，此时显式给定列宽（通常配 `table-layout:fixed`）让每列都有像样的宽度。
   默认 `None` / 空 → 其余表格输出**逐字不变**（e2e 快照只为调用了它的表变化）。
   """
   def _cell(idx: int, value) -> str:
     nw = (nowrap_from is not None and idx >= nowrap_from) or idx in nowrap_cols
     cls = ' class="nw"' if nw else ''
-    return f'<td{cls}>{_e(value)}</td>'
+    # 单元格传列表/元组 → 多行显示（各元素折成一行，用 <br> 分隔），用于编号+名称叠放省横向空间
+    if isinstance(value, (list, tuple)):
+      inner = '<br>'.join(_e(v) for v in value)
+    else:
+      inner = _e(value)
+    return f'<td{cls}>{inner}</td>'
 
   head = ''.join(f'<th>{_e(h)}</th>' for h in headers)
   body = ''.join('<tr>' + ''.join(_cell(i, c) for i, c in enumerate(row)) + '</tr>'
                  for row in rows)
-  return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+  colgroup = ('<colgroup>' + ''.join(f'<col style="width:{w}">' for w in col_widths)
+              + '</colgroup>') if col_widths else ''
+  style = f' style="{_e(table_style)}"' if table_style else ''
+  return f'<table{style}>{colgroup}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
 
 
 _PAIR_CHUNK = 8   # 单张横排表最多 8 个类别列，超出分段，避免 A4 横向溢出
@@ -507,8 +527,8 @@ def _duration_value(token: str, a: dict) -> str:
             f'{r.get("max") or _human_minutes(a.get("max"))}')
   if token == 'timeout':
     return f'{a["timeout_n"]} / {a["timeout_base"]} 单（{a["timeout_rate"]}%）'
-  if token == 'over_1d':
-    return f'{a["over_1d_n"]} / {a["rows"]} 单（{a["over_1d_rate"]}%）'
+  if token == 'over_6h':
+    return f'{a["over_6h_n"]} / {a["rows"]} 单（{a["over_6h_rate"]}%）'
   return '—'
 
 
@@ -545,6 +565,257 @@ def _r_impact(ctx: _Ctx) -> str:
   return out
 
 
+_OVERDUE_HEADERS = ['工单号', '故障名称', '设备类型', '部门', '级别', '发生时间', '处理时长']
+
+
+def _handler_map(details: dict) -> dict[str, str]:
+  """ticketNo → 受理人（仅详情取到且受理人非空的行），供超时单表补「受理人」列。"""
+  out = {}
+  for row in (details or {}).get('rows') or []:
+    if row.get('error'):
+      continue
+    no = str(row.get('ticketNo') or '').strip()
+    h = str((row.get('fields') or {}).get('受理人') or '').strip()
+    if no and h:
+      out[no] = h
+  return out
+
+
+def _overdue_table(rows: list[dict], handler_of: dict[str, str] | None = None,
+                   with_company: bool = False) -> str:
+  """超时单表（Top5 与附录全量共用列口径）。故障名称截断、工单号不折行。
+
+  第 4 列是**部门**（`dc`），不是园区；`with_company=True`（全国口径）时在「部门」前补
+  「公司」列（`companyName`）—— 单园区取数不带 `companyName`，故不带该列。
+  传入 `handler_of` 时末尾补「受理人」列——超时单本身就靠人盯人处理，单张工单由谁承接
+  是首要信息；没有详情时（`None`）不出该列，与旧口径一致。
+  """
+  headers = (_OVERDUE_HEADERS[:3] + (['公司'] if with_company else []) + _OVERDUE_HEADERS[3:]
+             + (['受理人'] if handler_of is not None else []))
+  body = [[r.get('ticketNo') or '—', _clip(r.get('projectName') or '—', 30),
+           r.get('equipmentType') or '—']
+          + ([r.get('company') or '—'] if with_company else [])
+          + [r.get('dc') or '—', r.get('level') or '—',
+             r.get('occurred') or '—', r.get('readable') or '—']
+          + ([handler_of.get(str(r.get('ticketNo') or '').strip()) or '—']
+             if handler_of is not None else [])
+          for r in rows]
+  if with_company:
+    # 全国口径多出「公司」列、共 8~9 列，自动布局会把「公司」「设备类型」挤成一字一行
+    # （工单号/部门/发生时间/处理时长/受理人 都是 nowrap，占满宽度后剩余列近乎零宽）。
+    # 改为显式列宽 + 定宽布局，各列都有像样宽度、长值正常折成 2~3 行，字号略缩。
+    widths = (['15%', '20%', '10%', '13%', '9%', '5%', '11%', '7%', '10%']
+              if handler_of is not None else
+              ['17%', '22%', '11%', '14%', '10%', '5%', '12%', '9%'])
+    return _table(headers, body, col_widths=widths,
+                  table_style='table-layout:fixed;font-size:8.6pt')
+  return _table(headers, body, nowrap_from=3, nowrap_cols=(0,))
+
+
+_TIMELINE_TIME_RE = re.compile(
+  r'^\s*((?:\d{1,2}-\d{1,2}\s+)?\d{1,2}[:：]\d{2}|\d{1,2}时\d{1,2}分)\s*(.*)$')
+
+_HANDLER_MAX = 20   # 拆出的「处理人」超过此长度视为不是人名 → 并入处置内容
+
+
+def _split_timeline_line(line: str) -> tuple[str, str, str]:
+  """把一行处置时间线拆成 (时间, 处理人, 处置内容)。
+
+  多数形如「11-30 15:20 陈涛、李顺利：厂家已到达现场…」。解析不到就降级、不丢行：
+  无时间前缀 → 时间留空、整行作内容；时间后无冒号或「处理人」过长 → 处理人留空、整段作内容。
+  """
+  text = str(line or '').strip()
+  m = _TIMELINE_TIME_RE.match(text)
+  if not m:
+    return '', '', text
+  when, rest = m.group(1).strip(), m.group(2).strip()
+  if not rest:
+    return when, '', ''
+  pos = min((rest.find(s) for s in ('：', ':') if s in rest), default=-1)
+  if pos >= 0:
+    handler, content = rest[:pos].strip(), rest[pos + 1:].strip()
+    if handler and len(handler) <= _HANDLER_MAX:
+      return when, handler, content
+  return when, '', rest
+
+
+def _overdue_timelines(rows: list[dict], details: dict) -> str:
+  """超时单故障进展详情（确定性）：**每单一组（标题 + 表）**，不把各单混在一起。
+
+  标题＝工单号 故障名称；单内表列＝时间 | 处理人 | 处置内容。即使模型归纳失败，也照出
+  "什么时候发生了什么"用来解释为何超过 6 小时。无时间线的单直接跳过（不臆造），全空返回空串。
+  """
+  by_no = {str(r.get('ticketNo') or '').strip(): (r.get('fields') or {})
+           for r in (details.get('rows') or []) if not r.get('error')}
+  blocks = []
+  for r in rows:
+    no = str(r.get('ticketNo') or '').strip()
+    tl = str((by_no.get(no) or {}).get('处置时间线') or '').strip()
+    body = []
+    for ln in (ln.strip() for ln in tl.splitlines()):
+      if not ln:
+        continue
+      when, handler, content = _split_timeline_line(ln)
+      body.append([when or '—', handler or '—', content or '—'])
+    if not body:
+      continue
+    name = str(r.get('projectName') or '').strip()
+    title = f'{no}　{name}' if name else no
+    blocks.append(f'<h3>{_e(title)}</h3>'
+                  + _table(['时间', '处理人', '处置内容'], body, nowrap_cols=(0, 1)))
+  return ''.join(blocks)
+
+
+def _overdue_summary_html(summary: str) -> str:
+  """把模型逐单分析拆段：普通段落 `<p>`，末句「总结：」用绿色结论块（`.sum-panel`）标出。"""
+  lines = [ln.strip() for ln in summary.splitlines() if ln.strip()]
+  if not lines:
+    return ''
+  body, tail = [], []
+  for ln in lines:
+    (tail if ln.startswith('总结') else body).append(ln)
+  html = ''.join(f'<p>{_e(ln)}</p>' for ln in body)
+  if tail:
+    html += ('<div class="sum-panel">'
+             + ''.join(f'<p>{_e(ln)}</p>' for ln in tail) + '</div>')
+  return html
+
+
+def _overdue_status_note(rows: list[dict]) -> str:
+  """按「超时情况」分桶给一句确定性汇总（不依赖模型计数，防模型算错类别数）。"""
+  buckets = {'labor': 0, 'wait': 0, 'drag': 0, 'open': 0}
+  for r in rows:
+    s = str(r.get('status') or '')
+    if '实际作业' in s or '作业耗时' in s:
+      buckets['labor'] += 1
+    elif '该关单' in s:
+      buckets['drag'] += 1
+    elif '未关单' in s:
+      buckets['open'] += 1
+    elif '正常' in s or '等待' in s:
+      buckets['wait'] += 1
+  parts = []
+  if buckets['labor']:
+    parts.append(f'{buckets["labor"]} 单属实际作业耗时长')
+  if buckets['wait']:
+    parts.append(f'{buckets["wait"]} 单属正常等待外部（等备件/厂家/观察期）')
+  if buckets['drag']:
+    parts.append(f'{buckets["drag"]} 单属该关单却拖了')
+  if buckets['open']:
+    parts.append(f'{buckets["open"]} 单至今未关单')
+  if not parts:
+    return ''
+  issue = buckets['drag'] + buckets['open']
+  tail = (f'；其中 {issue} 单为流程问题、需关注。' if issue
+          else '；均为正常运行，无需专项关注。')
+  return f'上述 {len(rows)} 单超时：' + '、'.join(parts) + tail
+
+
+def _r_overdue(ctx: _Ctx) -> str:
+  """故障单「超时工单（>6 小时）」小节：概况 + Top5 + 频繁超时接单人 + 进展分析 + 附录链接。
+
+  超时清单与接单人统计来自 `stats['overdue']` 与详情（`details['overdue']`）；整块只在
+  **有超时单**时出现（无超时不带 `overdue` 键 → 直接返回空串，不影响其它类型）。
+  逐单故障进展详情（表格）体量大，进附录（`sec-overdue-progress`），正文只给跳转链接。
+  """
+  od = ctx.stats.get('overdue') or {}
+  n = od.get('n') or 0
+  if not n:
+    return ''
+  threshold = od.get('threshold_min') or 360
+  out = f'<h2>超时工单（处理时长 &gt; {_e(_human_minutes(threshold))}）</h2>'
+  out += (f'<p class="note">处理时长超过 {_e(_human_minutes(threshold))}（{threshold} 分钟）'
+          f'判定为超时。本期处理时长可得的 {od.get("base")} 单中，超时 {n} 单'
+          f'（{od.get("rate")}%）。</p>')
+
+  handler_of = _handler_map(ctx.details or {})
+  with_company = bool(od.get('nationwide'))
+  severe = od.get('severe') or []
+  if severe:
+    out += '<h3>超时最严重的工单（按处理时长 Top5）</h3>'
+    out += _overdue_table(severe, handler_of or None, with_company=with_company)
+
+  info = (ctx.details or {}).get('overdue') or {}
+  handlers = (info.get('handlers') or {}) if info else {}
+  if handlers.get('rows'):
+    out += '<h3>经常超时的接单人（超时 ≥ 2 单）</h3>'
+    if handlers.get('annotated'):
+      out += _table(['接单人', '超时单数', '承办总数', '超时率'],
+                    [[r['handler'], r['overdue_n'],
+                      r.get('total') if r.get('total') is not None else '—',
+                      f'{r["rate"]}%' if r.get('rate') is not None else '—']
+                     for r in handlers['rows']])
+    else:
+      out += _table(['接单人', '超时单数'],
+                    [[r['handler'], r['overdue_n']] for r in handlers['rows']])
+      out += (f'<p class="note">本期详情覆盖率仅 '
+              f'{round((handlers.get("coverage") or 0) * 100)}%，不足以给出承办总数与超时率，'
+              '仅列超时单数。</p>')
+  else:
+    # 无"经常超时"（≥2）的接单人：每人均 1 单 → 成句列出，避免横向名-值错位
+    roster: dict[str, int] = {}
+    for r in (od.get('all') or []):
+      h = handler_of.get(str(r.get('ticketNo') or '').strip())
+      if h:
+        roster[h] = roster.get(h, 0) + 1
+    if roster:
+      names = '、'.join(h for h, _ in sorted(roster.items(), key=lambda kv: (-kv[1], kv[0])))
+      out += (f'<h3>超时工单接单人</h3><p>本期超时单分属 {len(roster)} 位接单人'
+              f'（各 1 单）：{_e(names)}。</p>')
+    elif handler_of:
+      out += ('<h3>超时工单接单人</h3><p class="note">详情未提供受理人，'
+              '无法按人归因；逐单信息见附录。</p>')
+
+  # 进展详情分析（模型，≤10 单全量 / >10 单按超时时长分段抽检）——放正文；
+  # 逐单精简归纳成表（工单 / 关键过程 / 是否闭环），末句总结用绿色结论块标出
+  summary = info.get('summary') or {}
+  rows = (summary.get('rows') or []) if isinstance(summary, dict) else []
+  summary_text = ((summary.get('summary') or '') if isinstance(summary, dict) else '').strip()
+  if rows or summary_text:
+    if n <= 10:
+      out += f'<h3>进展详情分析（共 {n} 单）</h3>'
+    else:
+      out += (f'<h3>进展详情分析（抽检 10 单 · 共 {n} 单）</h3>'
+              '<p class="note">取样口径：超时单超过 10 条时，按处理时长分段抽检'
+              '（6-12h / 12-24h / 24-48h / 48-72h / &gt;72h 各取，覆盖不同量级）。</p>')
+    if rows:
+      body = []
+      for r in rows:
+        ticket = str(r.get('ticketNo') or '').strip()
+        name = str(r.get('projectName') or '').strip()
+        # 编号与名称分两行叠放（编号不折行、名称另起一行），比并排更省横向空间
+        title = [ticket or '—', name] if name else [ticket or '—']
+        body.append([title, r.get('process') or '—', r.get('status') or '—'])
+      out += _table(['工单', '关键过程与拖延原因', '超时情况'], body, nowrap_cols=(0,))
+    # 绿色结论块优先用确定性分桶计数（与表格逐行一致，防模型把类别数算错）；
+    # 仅当没有逐单行时退回模型的总结文字
+    note = _overdue_status_note(rows)
+    if note:
+      out += f'<div class="sum-panel"><p>{_e(note)}</p></div>'
+    elif summary_text:
+      out += f'<div class="sum-panel"><p>{_e(summary_text)}</p></div>'
+
+  # 逐单故障进展详情（确定性，全部超时单）进附录，正文只留跳转链接
+  timelines = _overdue_timelines(od.get('all') or [], ctx.details or {})
+  if timelines:
+    ctx.appendix.append(('sec-overdue-progress', _OVERDUE_PROGRESS_TITLE, timelines))
+  ctx.appendix.append(('sec-overdue-appendix', _OVERDUE_APPENDIX_TITLE,
+                       _overdue_table(od.get('all') or [], handler_of or None,
+                                      with_company=with_company)))
+  if timelines:
+    out += (f'<p class="note">全部 {n} 条超时工单的逐单故障进展详情见文末'
+            f'<a href="#sec-overdue-progress">附录「{_e(_OVERDUE_PROGRESS_SHORT)}」</a>，'
+            f'完整清单见 <a href="#sec-overdue-appendix">'
+            f'附录「{_e(_OVERDUE_APPENDIX_SHORT)}」</a>。</p>')
+  elif not summary:
+    out += (f'<p class="note">可归集的超时单详情样本过少，本期未做故障进展归纳。'
+            f'全部 {n} 条超时工单见文末附录「{_e(_OVERDUE_APPENDIX_SHORT)}」。</p>')
+  else:
+    out += (f'<p class="note">全部 {n} 条超时工单清单见文末'
+            f'<a href="#sec-overdue-appendix">附录「{_e(_OVERDUE_APPENDIX_SHORT)}」</a>。</p>')
+  return out
+
+
 def _r_duration(ctx: _Ctx, no: int) -> str:
   out = ctx.charts(no)
   a = ctx.stats['accept']
@@ -555,7 +826,7 @@ def _r_duration(ctx: _Ctx, no: int) -> str:
   else:
     out += (f'<div class="callout">本周期没有可用的{_e(ctx.spec.duration_label)}记录，'
             f'该口径数据不可得。</div>')
-  return out + _r_impact(ctx) + ctx.end(no)
+  return out + _r_impact(ctx) + _r_overdue(ctx) + ctx.end(no)
 
 
 def _r_repeat(ctx: _Ctx, no: int) -> str:

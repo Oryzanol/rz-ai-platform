@@ -175,6 +175,13 @@ export function FileCard({ url, name, size }: FileCardProps) {
       document.body.removeChild(a);
       return;
     }
+    // 交互表格（/records）的数据源是 JSON；导出时追加 format=xlsx 让服务端出 Excel
+    if (isRecords) {
+      const url = rel + (rel.includes('?') ? '&' : '?') + 'format=xlsx';
+      const base = (name || '表格').replace(/\.[^.]+$/, '');
+      await downloadArtifact(url, `${base}.xlsx`);
+      return;
+    }
     await downloadArtifact(rel, name);
   }
 

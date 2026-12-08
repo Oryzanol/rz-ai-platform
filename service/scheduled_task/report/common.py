@@ -401,15 +401,22 @@ def _park_duration_extras(df: pd.DataFrame, minutes: list) -> list[dict]:
           for _, r in agg.sort_values(['P90分钟', '园区'], ascending=[False, True])
           .head(8).iterrows()]
 
-def _timeout_tiers(df: pd.DataFrame, minutes: list, specialty_label: dict) -> list[dict]:
-  """>{1,3,7} 天各多少单，每档按部门 Top3 与专业分解（供行动计划点名具体对象）。"""
+def _timeout_tiers(df: pd.DataFrame, minutes: list, specialty_label: dict,
+                   first: tuple[str, int] | None = None) -> list[dict]:
+  """>{1,3,7} 天各多少单，每档按部门 Top3 与专业分解（供行动计划点名具体对象）。
+
+  `first` 给定 `(标签, 阈值分钟)` 时在最前面补一档（如故障报告 `('>6 小时', 360)`）；
+  默认 None → 输出与旧行为逐字相同（事件/变更不受影响）。
+  """
   tier = pd.DataFrame({'minutes': minutes})
   if 'dc' in df.columns:
     tier['dc'] = df['dc'].values
   if 'specialty' in df.columns:
     tier['specialty'] = df['specialty'].values
   out = []
-  for label, th in (('>1 天', 1440), ('>3 天', 4320), ('>7 天', 10080)):
+  bands = ((('>1 天', 1440), ('>3 天', 4320), ('>7 天', 10080))
+           if first is None else (first, ('>1 天', 1440), ('>3 天', 4320), ('>7 天', 10080)))
+  for label, th in bands:
     sub = tier[tier['minutes'] > th]
     if not len(sub):
       continue

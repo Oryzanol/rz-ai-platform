@@ -439,9 +439,11 @@ def test_change_single_park_dept_charts_appended_at_end():
   # 第 9 章散点改回线性坐标 → 标题不再写「双对数」
   scatter = next(c for c in spec.charts if c.key == 'plan_actual')
   assert '双对数' not in scatter.title and '计划与实际' in scatter.title, scatter.title
-  # `requires_key` 默认空 → 其余四类报告行为完全不变
-  for key in ('event', 'breakdown', 'question', 'threshold'):
+  # `requires_key` 默认空 → 事件/问题/阈值完全不变；故障报告只对「超时工单分布」按 `overdue` 门控
+  for key in ('event', 'question', 'threshold'):
     assert all(not c.requires_key for c in _SPECS[key].charts), key
+  bd_gated = {c.key: c.requires_key for c in _SPECS['breakdown'].charts if c.requires_key}
+  assert bd_gated == {'overdue_group': 'overdue'}, bd_gated
 
 
 def test_change_unavailable_documents_missing_links():

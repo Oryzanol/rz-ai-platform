@@ -122,6 +122,10 @@ def _merge(group: list[dict]) -> dict:
                          key=lambda s: _STATUS_RANK.get(s, 0))
   merged['msg_time'] = min(ev.get('msg_time', 0) for ev in group)
   merged['type'] = parse.change_type(merged.get('level_raw', ''))
+  # 跨「原地编辑」稳定的来源消息 id（飞书编辑只改正文、不改 message_id）：提醒对账用它
+  # 把旧记录认回当前事件（编辑改了计划时间 → rid 变 → 旧记录成孤儿，需靠它主动撤销）。
+  merged['source_message_ids'] = sorted(
+    {e['message_id'] for e in group if e.get('message_id')})
   # 逐条通知口径（内部键，不进任何输出列）：开始/完成各自的消息时刻，供合规判定用。
   # 已完成=完成通知；进行中/已取消=发过开始通知（`status` 反推，无需改 parse）。
   starts = [e for e in group if e.get('status') != '已完成']

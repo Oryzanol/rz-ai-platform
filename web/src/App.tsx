@@ -69,7 +69,7 @@ export default function App() {
             </ProtectedRoute>
           } />
           <Route path="/analysis-reports" element={
-            <ProtectedRoute requirePerm="ai:agent"><AnalysisReportsPage /></ProtectedRoute>
+            <ProtectedRoute requirePerm="ai:analysis_report"><AnalysisReportsPage /></ProtectedRoute>
           } />
           <Route path="/agent-skills" element={
             <ProtectedRoute requirePerm="ai:agent"><AgentSkillsPage /></ProtectedRoute>
@@ -77,19 +77,19 @@ export default function App() {
           <Route path="/agent-tools" element={<Navigate to="/agent-skills" replace />} />
           <Route path="/agent" element={<Navigate to="/agent-skills" replace />} />
           <Route path="/compliance" element={
-            <ProtectedRoute requirePerm="ai:agent"><CompliancePage /></ProtectedRoute>
+            <ProtectedRoute requireAnyPerm={['ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit']}><CompliancePage /></ProtectedRoute>
           } />
           <Route path="/ops" element={
-            <ProtectedRoute requirePerm="ai:agent"><OpsPage /></ProtectedRoute>
+            <ProtectedRoute requireAnyPerm={['ai:change_notice', 'ai:incident_stats', 'ai:change_forecast']}><OpsPage /></ProtectedRoute>
           } />
           <Route path="/ops/change-notice" element={
-            <ProtectedRoute requirePerm="ai:agent"><ChangeNoticePage /></ProtectedRoute>
+            <ProtectedRoute requirePerm="ai:change_notice"><ChangeNoticePage /></ProtectedRoute>
           } />
           <Route path="/ops/incident-stats" element={
-            <ProtectedRoute requirePerm="ai:agent"><IncidentStatsPage /></ProtectedRoute>
+            <ProtectedRoute requirePerm="ai:incident_stats"><IncidentStatsPage /></ProtectedRoute>
           } />
           <Route path="/ops/change-forecast" element={
-            <ProtectedRoute requirePerm="ai:agent"><ChangeForecastPage /></ProtectedRoute>
+            <ProtectedRoute requirePerm="ai:change_forecast"><ChangeForecastPage /></ProtectedRoute>
           } />
 
           <Route path="/permission" element={

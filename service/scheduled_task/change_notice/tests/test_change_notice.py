@@ -433,7 +433,8 @@ def test_sender_fields():
   row = {
     'chat_id': 'oc_hz_test', 'create_time': _T0, 'sender': '张三',
     'sender_id': 'ou_abc', 'sender_id_type': 'open_id',
-    'text': _PLAIN_START, 'raw': {'msg_type': 'text'},
+    'message_id': 'om_mid_1',
+    'text': _PLAIN_START, 'raw': {'msg_type': 'interactive'},
   }
 
   orig_map = config.park_chat_map
@@ -452,17 +453,23 @@ def test_sender_fields():
   assert_equal(len(parsed), 1, '解析出一条事件')
   assert_equal(parsed[0]['sender_id'], 'ou_abc', '带出 open_id')
   assert_equal(parsed[0]['sender_id_type'], 'open_id', '带出类型')
+  assert_equal(parsed[0]['message_id'], 'om_mid_1', '带出 message_id（编辑稳定键）')
 
   # _merge：同一工单同一窗口两条通报，首条无发送人、次条有 → 合并后取次条的
   anchor = datetime(2026, 11, 20, 9, 0, tzinfo=_TZ)
   first = {'park': '廊坊', 'ticket_no': 'T1', 'msg_time': 1000, 'status': '进行中',
-           'planned_start': anchor, 'sender': '', 'sender_id': '', 'sender_id_type': ''}
+           'planned_start': anchor, 'sender': '', 'sender_id': '', 'sender_id_type': '',
+           'message_id': 'om_b'}
   second = {'park': '廊坊', 'ticket_no': 'T1', 'msg_time': 2000, 'status': '进行中',
             'planned_start': anchor, 'sender': '李四',
-            'sender_id': 'ou_lisi', 'sender_id_type': 'open_id'}
-  merged = build.build_events([first, second])[0]
+            'sender_id': 'ou_lisi', 'sender_id_type': 'open_id', 'message_id': 'om_a'}
+  third = {'park': '廊坊', 'ticket_no': 'T1', 'msg_time': 3000, 'status': '进行中',
+           'planned_start': anchor, 'message_id': 'om_a'}  # 与 second 同 message_id → 去重
+  merged = build.build_events([first, second, third])[0]
   assert_equal(merged['sender'], '李四', '合并后取到后补的姓名')
   assert_equal(merged['sender_id'], 'ou_lisi', '合并后取到 open_id')
+  # 来源消息 id 去重且有序：编辑稳定键用于提醒对账
+  assert_equal(merged['source_message_ids'], ['om_a', 'om_b'], '聚合去重的 source_message_ids')
 
 
 def test_repair_format():
@@ -541,33 +548,70 @@ def test_plain_format():
   assert_equal(events[0]['ticket_no'], 'RZKJ-HZ-A3-ZNH-BG-20261119-1', '合并后保留工单号')
 
 
-def test_skip_interactive_cards():
-  """`_parse_rows` 只统计真人文本：运营监控中心的交互占位卡片一律跳过（是文本的重复渲染）。"""
+def test_only_interactive_counted():
+  """`_parse_rows` 2026-12-08 起口径：只统计交互卡片；纯文本报文、占位/交接班卡片全部跳过。"""
   from service.scheduled_task.change_notice import config, source, workflow
 
-  engineer = {
-    'chat_id': 'oc_hz_test', 'create_time': _T0, 'sender': '张三',
-    'text': _PLAIN_START, 'raw': {'msg_type': 'text'},
-  }
-  # 占位卡片正文只有「头部 + 请升级…」，真正的正文在 raw.body.user_dsl，不入统计
-  card_text = '【惠州A3分部】-变更开始通知\n请升级至最新版本客户端，以查看内容'
-  card = {
-    'chat_id': 'oc_hz_test', 'create_time': _T0 + 60, 'sender': '运营监控中心',
-    'text': card_text,
-    'raw': {'msg_type': 'interactive', 'body': {'user_dsl': '【变更开始】真实内容'}},
+  # 口径按消息归属日分流：本用例构造的都是 2026-12-08 及以后的消息 → 走卡片口径
+  T = int(datetime(2026, 12, 8, 10, 0, tzinfo=_TZ).timestamp())
+
+  # 1) 手发纯文本报文：格式合法、字段齐全，但 msg_type='text' → 不进统计
+  text_row = {
+    'chat_id': 'oc_hz_test', 'message_id': 'm-text', 'create_time': T,
+    'sender': '张三', 'sender_id': 'ou_zhang', 'sender_id_type': 'open_id',
+    'title': '变更开始', 'text': _PLAIN_START, 'raw': {'msg_type': 'text'},
   }
 
-  # 该占位文本若漏进解析，会被 `_RE_PART` 命成「无单号/无时间」幽灵行 → 必须在 parse 前跳过
-  ghost = parse.parse_message(card_text, _T0 + 60, park='惠州')
-  assert ghost is not None and ghost['fmt'] == 'part', '占位卡片文本会解析成幽灵行'
-  assert_equal(ghost['ticket_no'], '', '幽灵行无工单号')
-  assert ghost['planned_start'] is None, '幽灵行无计划时间'
+  # 2) 完整交互卡片：正文来自 WS（`text` 全量、`**` 粗体标签）→ 计入统计，标题/工单号还原
+  card_text = (
+    '【惠州A3分部】-变更通知-变更进展开始\n'
+    '**变更名称**：A3-冷冻站补水泵更换\n'
+    '**变更单号**：RZKJ-HZ-A3-ZL-BG-20261208-1\n'
+    '**计划开始时间**：2026-12-08 10:00\n'
+    '**计划结束时间**：2026-12-08 12:00\n'
+  )
+  card_row = {
+    'chat_id': 'oc_hz_test', 'message_id': 'm-card', 'create_time': T + 60,
+    'sender': '运营监控中心', 'sender_id': 'cli_app', 'sender_id_type': 'app_id',
+    'title': '惠州A3分部', 'text': card_text,
+    'raw': {'msg_type': 'interactive', 'body': '{}'},
+  }
+
+  # 3) 交互占位/只剩头：正文只有「头部 + 请升级…」→ 幽灵兜底丢弃
+  ghost_text = '【A2分部】-变更结束通知\n请升级至最新版本客户端，以查看内容'
+  ghost_row = {
+    'chat_id': 'oc_hz_test', 'message_id': 'm-ghost', 'create_time': T + 120,
+    'sender': '', 'sender_id': 'cli_app', 'sender_id_type': 'app_id',
+    'title': 'A2分部', 'text': ghost_text,
+    'raw': {'msg_type': 'interactive', 'body': '{}'},
+  }
+  # 占位文本本身会解析成 part，但无单号/标题/时间 → 靠 `_is_empty_event` 丢弃
+  ghost_ev = parse.parse_message(ghost_text, T + 120, park='惠州')
+  assert ghost_ev is not None and ghost_ev['fmt'] == 'part', '占位卡片文本会解析成 part'
+  assert workflow._is_empty_event(ghost_ev), '占位卡片无身份 → 判为空事件'
+
+  # 4a) 交接班助手（固定发件人姓名）→ 跳过
+  handover_sender = {
+    'chat_id': 'oc_hz_test', 'message_id': 'm-ho1', 'create_time': T + 180,
+    'sender': '交接班助手', 'sender_id': 'ou_ho', 'sender_id_type': 'open_id',
+    'title': '交接班记录', 'text': card_text,
+    'raw': {'msg_type': 'interactive', 'body': '{}'},
+  }
+  # 4b) bot 卡片姓名可能为空 → 靠标题内容标记兜底
+  handover_title = {
+    'chat_id': 'oc_hz_test', 'message_id': 'm-ho2', 'create_time': T + 240,
+    'sender': '', 'sender_id': 'cli_ho', 'sender_id_type': 'app_id',
+    'title': '交接班助手交接班记录', 'text': card_text,
+    'raw': {'msg_type': 'interactive', 'body': '{}'},
+  }
 
   orig_map = config.park_chat_map
   orig_load = source.load_messages
   orig_ready = workflow._schema_ready
   config.park_chat_map = lambda parks=None: {'惠州': 'oc_hz_test'}
-  source.load_messages = lambda start_s, end_s, chat_ids=None: [engineer, card]
+  source.load_messages = lambda start_s, end_s, chat_ids=None: [
+    text_row, card_row, ghost_row, handover_sender, handover_title,
+  ]
   workflow._schema_ready = True  # 跳过建表 DDL，避免连库
   try:
     parsed = workflow._parse_rows(0, 1, ['惠州'])
@@ -576,9 +620,42 @@ def test_skip_interactive_cards():
     source.load_messages = orig_load
     workflow._schema_ready = orig_ready
 
-  assert_equal(len(parsed), 1, '只解析真人文本，交互卡片被跳过')
-  assert_equal(parsed[0]['fmt'], 'bracket', '保留真人明文报文')
-  assert_equal(parsed[0]['ticket_no'], 'RZKJ-HZ-A3-ZNH-BG-20261119-1', '真人报文工单号正确')
+  assert_equal(len(parsed), 1, '只留完整交互卡片；纯文本/占位/交接班全部跳过')
+  ev = parsed[0]
+  assert_equal(ev['fmt'], 'card', '保留交互卡片')
+  assert_equal(ev['ticket_no'], 'RZKJ-HZ-A3-ZL-BG-20261208-1', '工单号还原')
+  assert_equal(ev['title'], 'A3-冷冻站补水泵更换', '标题还原（** 已剥离）')
+  assert ev['planned_start'] is not None, '计划开始解析'
+  assert_equal(ev['message_id'], 'm-card', '来源消息 id 带出')
+
+
+def test_history_keeps_text():
+  """2026-12-08 之前的历史日仍按旧口径：纯文本报文照常计入，口径切换不回头改写历史。"""
+  from service.scheduled_task.change_notice import config, source, workflow
+
+  hist_ts = int(datetime(2026, 12, 1, 10, 0, tzinfo=_TZ).timestamp())
+  text_row = {
+    'chat_id': 'oc_hz_test', 'message_id': 'm-hist', 'create_time': hist_ts,
+    'sender': '张三', 'sender_id': 'ou_zhang', 'sender_id_type': 'open_id',
+    'title': '变更开始', 'text': _PLAIN_START, 'raw': {'msg_type': 'text'},
+  }
+
+  orig_map = config.park_chat_map
+  orig_load = source.load_messages
+  orig_ready = workflow._schema_ready
+  config.park_chat_map = lambda parks=None: {'惠州': 'oc_hz_test'}
+  source.load_messages = lambda start_s, end_s, chat_ids=None: [text_row]
+  workflow._schema_ready = True
+  try:
+    parsed = workflow._parse_rows(
+      0, int(datetime(2026, 12, 2, tzinfo=_TZ).timestamp()), ['惠州'])
+  finally:
+    config.park_chat_map = orig_map
+    source.load_messages = orig_load
+    workflow._schema_ready = orig_ready
+
+  assert_equal(len(parsed), 1, '历史日的纯文本报文照常计入（旧口径，不被卡片口径滤掉）')
+  assert parsed[0].get('ticket_no'), '解析出有效事件（含工单号）'
 
 
 def test_ph_format():
@@ -944,7 +1021,7 @@ def test_cache_codec():
 
 
 def test_cache_key():
-  """缓存键带数据水位：同（日、园区、count、max_id）同键，任一变化即换键。"""
+  """缓存键带数据水位：同（日、园区、count、max_id、fp）同键，任一变化即换键。"""
   from service.scheduled_task.change_notice import workflow
 
   k1 = workflow._events_key('2026-11-19', None, 5, 100)
@@ -955,6 +1032,11 @@ def test_cache_key():
   assert k1 != workflow._events_key('2026-11-19', None, 5, 101), '删行/换行 → 换键'
   assert k1 != workflow._events_key('2026-11-20', None, 5, 100), '换日期 → 换键'
   assert k1 != workflow._events_key('2026-11-19', ['廊坊'], 5, 100), '园区子集不同键'
+  # 文本指纹：原地改正文时 count 与 max_id 不变，只有 fp 变 → 必须换键，否则缓存/快照不失效
+  assert_equal(workflow._events_key('2026-11-19', None, 5, 100, 'fpA'),
+               workflow._events_key('2026-11-19', None, 5, 100, 'fpA'), '同 fp 同键')
+  assert (workflow._events_key('2026-11-19', None, 5, 100, 'fpA')
+          != workflow._events_key('2026-11-19', None, 5, 100, 'fpB')), '原地编辑 → fp 变 → 换键'
 
 
 def test_extract_concurrency():
@@ -1001,7 +1083,7 @@ def main():
   test_repair_format()
   test_part_and_card_formats()
   test_plain_format()
-  test_skip_interactive_cards()
+  test_only_interactive_counted()
   test_ph_format()
   test_ph_pairing()
   test_pairing()

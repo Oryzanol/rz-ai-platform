@@ -25,6 +25,7 @@
   实现 mgmt/pen 侧数据权限按人生效（user_id 为空才回退服务账号）。
 """
 
+import asyncio
 import logging
 import re
 from datetime import datetime
@@ -1068,6 +1069,135 @@ async def _aggregate_companies(user_id: str | None, post_one) -> dict:
   return {'records': records, 'total': total, 'companies': len(companies)}
 
 
+def _page_count(data: dict) -> int:
+  """从分页信封里取总页数（不同接口字段名不同：pageCounts / totalPage / pages）。
+
+  取不到返回 0，由调用方决定是否只取首页（防死循环）。
+  """
+  if not isinstance(data, dict):
+    return 0
+  for key in ('pageCounts', 'totalPage', 'pages'):
+    try:
+      n = int(data.get(key))
+    except (TypeError, ValueError):
+      continue
+    if n > 0:
+      return n
+  return 0
+
+
+async def _aggregate_depts(
+  spec, capability_id: str, params: dict, on_behalf_of: str | None = None,
+) -> dict:
+  """「遍历全部部门」模式：枚举本公司全部部门**并发**查询再合并。
+
+  能力声明了 `spec.aggregate_depts`、且未显式给 `dept_id`（或显式 `all_depts=True`）
+  时走这里（见 `call`）。上游这类接口只认**单个** deptId（空 / `'null'` 返回 0 行，
+  companyId 不放大范围），单次调用无法跨部门，只能逐部门查再合并。
+
+  **跨部门并发扇出**：每个部门一个 task，用 `MGMT_DEPT_CONCURRENCY` 的 Semaphore 限流。
+  打的是 mgmt 读接口（`http.request`，token+Deptid），**不是** pen 的 Bearer 接口——
+  pen「同接口 1 在途」的限流不约束这里；仍保守限并发防瞬时打爆上游。
+  **部门内翻页仍串行**（须先拿首页 totalPages 才知道翻到第几页），每部门翻完所有页
+  （否则「查全部」只拿到首页 20 条，对用户再次产生「明明说全部、结果残缺」的误解）。
+  单部门失败 fail-soft（计入 `dept_failed`，不中断整轮），结果按部门列表顺序稳定展平。
+  合并后每行补 `spec.aggregate_dept_label`（部门名，跨部门归属用，已有值不覆盖）；
+  返回 `{records_key: [...], total: N, _query_scope}`，`_query_scope.dept`
+  明确写「全部 N 个部门」，供 LLM 如实说明覆盖范围。
+  """
+  company_id = str(params.get('company_id') or '')
+  if not company_id:
+    ctx = (
+      await http.get_user_context(on_behalf_of)
+      if on_behalf_of else await http.get_default_context()
+    )
+    company_id = ctx.get('company_id', '')
+  dept_list = await call(
+    'mgmt.query_dept_list', {'company_id': company_id} if company_id else {},
+    on_behalf_of=on_behalf_of,
+  )
+  pairs: list[tuple[str, str]] = []
+  seen: set[str] = set()
+  for dept in (dept_list if isinstance(dept_list, list) else []):
+    if not isinstance(dept, dict):
+      continue
+    did = str(dept.get('deptId') or '')
+    if did and did not in seen:
+      seen.add(did)
+      pairs.append((did, str(dept.get('deptName') or '')))
+  if not pairs:
+    raise MgmtError('未取到可见部门列表，无法遍历全部部门（请确认账号的公司/部门权限）')
+
+  records_key = spec.aggregate_records_key or spec.result_path
+  label = spec.aggregate_dept_label
+  # 逐部门查询的基准参数：去掉 page（本函数自己翻页）与 dept_id（每部门各自填）
+  base = {k: v for k, v in params.items() if k not in ('all_depts', 'dept_id', 'page')}
+  sem = asyncio.Semaphore(max(1, settings.MGMT_DEPT_CONCURRENCY))
+
+  async def _fetch_dept(idx: int, did: str, dname: str) -> tuple[int, list, bool]:
+    async with sem:
+      page = 1
+      dept_rows: list = []
+      failed = False
+      while True:
+        p = dict(base)
+        p['dept_id'] = did
+        p['page'] = str(page)
+        try:
+          data = await _exec_single(spec, capability_id, p, on_behalf_of)
+        except Exception as e:      # noqa: BLE001 — 单部门失败不中断整轮
+          if page == 1:
+            failed = True
+            logger.warning(
+              'mgmt 遍历部门失败 id=%s dept=%s(%s): %s',
+              capability_id, dname or did, did, e,
+            )
+          break
+        rows = data.get(records_key) if isinstance(data, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        if not rows:
+          break
+        for r in rows:
+          if isinstance(r, dict) and label and not r.get(label):
+            r[label] = dname
+        dept_rows.extend(rows)
+        total_pages = _page_count(data)
+        if spec.page_style == 'none' or not total_pages or page >= total_pages:
+          # 无分页 / 取不到页数（只取首页，防死循环）/ 已翻到最后一页
+          break
+        page += 1
+      return idx, dept_rows, failed
+
+  results = await asyncio.gather(
+    *(_fetch_dept(i, did, dname) for i, (did, dname) in enumerate(pairs))
+  )
+  results.sort(key=lambda x: x[0])   # 按部门列表顺序展平，输出顺序稳定
+  all_rows: list = []
+  depts_failed = 0
+  for _idx, dept_rows, failed in results:
+    if failed:
+      depts_failed += 1
+    all_rows.extend(dept_rows)
+
+  result = {records_key: all_rows, 'total': len(all_rows)}
+  scope: dict = {'dept': f'全部 {len(pairs)} 个部门', 'all_depts': True}
+  if depts_failed:
+    scope['dept_failed'] = depts_failed
+  try:
+    profile = await http.get_user_profile(on_behalf_of) if on_behalf_of else {}
+  except Exception:      # noqa: BLE001
+    profile = {}
+  if profile.get('company_name'):
+    scope['company'] = profile['company_name']
+  result['_query_scope'] = scope
+  logger.info(
+    'mgmt 遍历部门完成 id=%s 部门=%d 行=%d%s',
+    capability_id, len(pairs), len(all_rows),
+    f' 失败部门={depts_failed}' if depts_failed else '',
+  )
+  return result
+
+
 async def _query_company_headcount(user_id: str | None = None) -> dict:
   """按公司统计在编人数：公司列表 → 逐公司部门列表 → 逐部门读人员总数 → 按公司汇总。
 
@@ -1423,6 +1553,9 @@ async def _query_my_info(user_id: str | None = None) -> dict:
 # 静态参考数据缓存能力（公司/部门列表，结构变化少，TTL 24h＝MGMT_REF_CACHE_TTL）
 _STATIC_REF_CACHE = {'mgmt.query_company_list', 'mgmt.query_dept_list'}
 
+# 哨兵：区分「显式传了 all_depts=false」与「根本没传」。
+_UNSET = object()
+
 
 async def _exec_single(
   spec, capability_id: str, params: dict, on_behalf_of: str | None = None,
@@ -1443,6 +1576,7 @@ async def _exec_single(
       if value is not None and value in mapping:
         mapped_params[field_name] = mapping[value]
 
+  used_own_dept = False
   if spec.defaults:
     context = (
       await http.get_user_context(on_behalf_of)
@@ -1451,6 +1585,10 @@ async def _exec_single(
     for field_name, ctx_key in spec.defaults.items():
       if field_name not in mapped_params or not mapped_params[field_name]:
         mapped_params[field_name] = context.get(ctx_key, '')
+        # 记录「部门是按默认兜底填的」——用于在结果里如实披露实际范围（用户没指定
+        # 部门时会误以为是查全部，实际只查了本部门）。
+        if field_name == 'deptId' and ctx_key == 'own_dept_id':
+          used_own_dept = True
 
   if spec.default_params:
     for field_name, value in spec.default_params.items():
@@ -1501,7 +1639,19 @@ async def _exec_single(
   except http.MgmtError as e:
     raise MgmtError(str(e)) from e
 
-  return _extract_result(data, spec.result_path, spec.page_meta)
+  result = _extract_result(data, spec.result_path, spec.page_meta)
+  # 默认部门兜底披露：用户没指定部门 → 实际只查了本部门（不是全部部门）。挂
+  # `_query_scope`（含 fallback 标记 + 该部门名），LLM 必须据此说明真实范围。
+  if used_own_dept and isinstance(result, dict):
+    result = await _attach_scope(
+      result, on_behalf_of, dc=str(mapped_params.get('deptId') or ''),
+    )
+    result['_query_scope']['fallback'] = True
+    result['_query_scope']['note'] = (
+      '未指定部门，已回退到默认部门，结果是该部门的数据，不是全部部门；'
+      '如需跨全部部门，请传 all_depts=true（若该接口支持）'
+    )
+  return result
 
 
 async def call(
@@ -1524,6 +1674,17 @@ async def call(
     MgmtError: capability_id 未注册端点规格，或调用失败。
   """
   params = params or {}
+  # 「遍历全部部门」控制位：从参数里摘下（不能进真实请求），留给下方按能力声明分派。
+  # 参数经工具 schema 一律按 str 传入，'false'/'0'/'no'/'' 必须判成 False（bool('false') 是 True）。
+  # 用哨兵区分「显式传 false」与「没传」：没传时，声明了聚合的能力默认自动遍历全部部门。
+  _raw_all_depts = params.pop('all_depts', _UNSET)
+  all_depts_given = _raw_all_depts is not _UNSET
+  all_depts = False
+  if all_depts_given:
+    if isinstance(_raw_all_depts, str):
+      all_depts = _raw_all_depts.strip().lower() not in ('', 'false', '0', 'no', 'none', 'null')
+    else:
+      all_depts = bool(_raw_all_depts)
   # 组合能力特判：query_my_info / query_pen_company_dept / query_pending_ticket /
   # query_event_ticket / query_change_ticket / query_change_statistics /
   # query_breakdown_ticket / query_question_ticket /
@@ -1601,6 +1762,22 @@ async def call(
   spec = ENDPOINTS.get(capability_id)
   if spec is None:
     raise MgmtError(f'未知能力 {capability_id}（endpoints.py 未声明其 EndpointSpec）')
+
+  _has_dept = bool(str(params.get('dept_id') or '').strip()) and (
+    str(params.get('dept_id') or '').strip().lower() != 'null'
+  )
+  # 显式 all_depts=true：必须能力声明了聚合，否则报错（不静默忽略）。
+  if all_depts:
+    if not spec.aggregate_depts:
+      raise MgmtError(
+        f'能力 {capability_id} 不支持查全部部门（all_depts 仅对按部门过滤的接口开放）'
+      )
+    return await _aggregate_depts(spec, capability_id, params, on_behalf_of)
+  # 默认自动遍历：能力声明了聚合、调用方**没传** dept_id、也没显式 all_depts=false
+  # → 遍历本公司全部部门（模型从不主动传 all_depts，这是机制层兜底）。
+  # 显式 all_depts=false 是逃逸口：强制只查默认部门（走下方单部门，带 fallback 披露）。
+  if spec.aggregate_depts and not all_depts_given and not _has_dept:
+    return await _aggregate_depts(spec, capability_id, params, on_behalf_of)
 
   logger.info('mgmt.call id=%s params=%s', capability_id, params)
 

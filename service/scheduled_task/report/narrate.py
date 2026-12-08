@@ -311,7 +311,7 @@ _BRIEFS: dict[str, str] = {
           '（表里带本期与上期 P50）。要说清故障在部门上的集中度；'
           '**时长方向（上升 / 下降 / 持平）必须以同时给出的本期与上期 P50 两列为依据**，'
           '只给到单期数据时就只陈述本期水平。',
-  'risk': '工单质量与现存风险：超 1 天未处理完占比、驳回率、关闭率，以及现存风险清单'
+  'risk': '工单质量与现存风险：处理超时占比、驳回率、关闭率，以及现存风险清单'
           '（未关闭 / 长时间未处理 / 重复故障三类）。要说清风险规模、哪类风险的处置更紧迫、'
           '涉及哪些代表工单；数据支持时才指出先处理哪一类。',
   'duration': '处理时效分析（口径＝**{duration_label}**）：P50/P90/P95、超时/超期单数、最慢部门、最长单。'
@@ -320,7 +320,9 @@ _BRIEFS: dict[str, str] = {
               '只有单期数据时就只陈述本期水平。'
               '数据里若另有「影响时长」（详情口径）：说明**业务影响的持续时间**分布'
               '（多数单影响多久、最长多久、各级别差异），与验收时长**分开陈述、不混用、'
-              '不换算**；两者高低不一致本身是信息（如验收慢但影响短）。',
+              '不换算**；两者高低不一致本身是信息（如验收慢但影响短）。'
+              '数据里若带「超时工单」（processing 时长超 6 小时）：说明超时规模、最严重的单'
+              '卡在哪、经常超时的接单人是否集中，并结合「超时工单进展归纳」讲处置拖延的共性问题。',
   'quality': '工单质量分析（仅 {quality_metrics} 三项）：说明各项指标的实际水平与较上一期的变化，'
              '**本期优于上一期时如实说明改善**；确有异常再讲影响。',
   'repeat': '重复性问题聚类：重复次数最高的几类、涉及哪些机房。按重复次数排出前 3 类并说明特征'
@@ -472,9 +474,9 @@ def _trim_stats(stats: dict) -> dict:
     # 分位一律是可读串（>60 分钟成小时）：见 `_duration_view` 的注释
     '处理时效': {**_duration_view(accept), **{k: v for k, v in {
       '超时率': accept.get('timeout_rate') if accept.get('timeout_rate') is not None
-               else accept.get('over_1d_rate'),
+               else accept.get('over_6h_rate'),
       '超时单数': accept.get('timeout_n') if accept.get('timeout_n') is not None
-                 else accept.get('over_1d_n'),
+                 else accept.get('over_6h_n'),
     }.items() if v is not None}},
     '工单质量': {k: v for k, v in (stats.get('quality') or {}).items() if v is not None},
     '重复问题': stats.get('repeat') or [],
@@ -810,11 +812,35 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
   elif role == 'duration':
     d = {'处理时效': {k: accept.get(k) for k in
                     ('valid', 'rows', 'p50', 'p90', 'p95', 'mean', 'max', 'readable',
-                     'timeout_rate', 'timeout_n', 'timeout_base', 'over_1d_rate', 'over_1d_n')},
+                     'timeout_rate', 'timeout_n', 'timeout_base', 'over_6h_rate', 'over_6h_n')},
          '按级别的时长分位': accept.get('by_level_stat'),
          '各园区时长': extras.get('各园区时长'),
          '最慢部门': extras.get('最慢部门'),
          '最长单': extras.get('最长验收单') or extras.get('最长处理单')}
+    # 超时工单（故障单）：阈值/单数/占比 + 最严重 Top5 + 经常超时接单人 + 进展归纳。
+    # **不下发全量清单**（`overdue.all` 只进附录），避免撑爆上下文。
+    od = stats.get('overdue') or {}
+    if od.get('n'):
+      d['超时工单概况'] = {'超时阈值': f'{od.get("threshold_min") or 360} 分钟',
+                      '超时单数': od.get('n'), '占比': od.get('rate'),
+                      '参与统计单数': od.get('base')}
+      if od.get('severe'):
+        d['最严重超时单（按处理时长 Top5）'] = [
+          {'工单号': r.get('ticketNo'), '故障名称': r.get('projectName'),
+           '设备类型': r.get('equipmentType'), '园区': r.get('dc'), '级别': r.get('level'),
+           '发生时间': r.get('occurred'), '处理时长': r.get('readable')}
+          for r in od['severe']]
+      info = (details or {}).get('overdue') or {}
+      handlers = (info.get('handlers') or {}) if info else {}
+      if handlers.get('rows'):
+        d['经常超时接单人（超时 ≥ 2 单）'] = [
+          {'接单人': r.get('handler'), '超时单数': r.get('overdue_n'),
+           **({'承办总数': r.get('total'), '超时率%': r.get('rate')}
+              if handlers.get('annotated') else {})}
+          for r in handlers['rows']]
+      summary = (info.get('summary') or '').strip()
+      if summary:
+        d['超时工单进展归纳'] = summary
     dept = stats.get('dept') or {}
     dur_rows = _dept_duration_rows(dept.get('rows'), dept.get('min_n', 3))
     if dur_rows:

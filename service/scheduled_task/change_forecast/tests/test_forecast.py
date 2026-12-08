@@ -7,7 +7,7 @@ import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from service.scheduled_task.change_forecast import render, service
+from service.scheduled_task.change_forecast import config, render, service
 
 _TZ = ZoneInfo('Asia/Shanghai')
 
@@ -289,6 +289,25 @@ def test_render():
   assert_true('明日无计划变更' in summary, '空摘要')
 
 
+def test_push_chat_ids():
+  """推送群列表：中英文逗号分隔、去空白、保序去重、去空；空串返回 []；单群兼容取首个。"""
+  from config.settings import settings
+  orig = getattr(settings, 'CHANGE_FORECAST_PUSH_CHAT_ID', None)
+  try:
+    settings.CHANGE_FORECAST_PUSH_CHAT_ID = 'a,b，c , a'
+    assert_equal(config.push_chat_ids(), ['a', 'b', 'c'], '中英文逗号/去空/去重')
+    assert_equal(config.push_chat_id(), 'a', '兼容取首个')
+
+    settings.CHANGE_FORECAST_PUSH_CHAT_ID = ''
+    assert_equal(config.push_chat_ids(), [], '空串应返回 []')
+    assert_equal(config.push_chat_id(), '', '空串兼容取空串')
+
+    settings.CHANGE_FORECAST_PUSH_CHAT_ID = 'oc_1,oc_2'
+    assert_equal(config.push_chat_ids(), ['oc_1', 'oc_2'], '两群保序')
+  finally:
+    settings.CHANGE_FORECAST_PUSH_CHAT_ID = orig if orig is not None else ''
+
+
 def main():
   test_tomorrow_window()
   test_forecast_window()
@@ -302,6 +321,7 @@ def main():
   test_filter_window()
   test_dc_natural_order()
   test_render()
+  test_push_chat_ids()
   print('变更预报自检通过')
 
 

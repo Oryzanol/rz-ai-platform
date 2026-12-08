@@ -63,6 +63,7 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   perm?: string;
+  perms?: string[];  // 任一权限即可显示
   role?: string;
 }
 
@@ -84,11 +85,12 @@ const navGroups: NavGroup[] = [
     label: 'AI 能力',
     items: [
       { href: '/assistant', label: '对话助手', icon: MessageSquareText, perm: 'ai:chat' },
-      // 定时任务/分析报告：后端 API 门控是 scheduled_task:manage，前端按同一口径（此前用 ai:agent，会出现"能进页面但接口 403"）
-      { href: '/analysis-reports', label: '分析报告', icon: FileText, perm: 'ai:agent' },
-      { href: '/compliance', label: '合规检查', icon: ShieldCheck, perm: 'ai:agent' },
-      // 日常运维：卡片落地页（变更统计 / 事件统计），数据来自飞书园区群消息
-      { href: '/ops', label: '日常运维', icon: CalendarClock, perm: 'ai:agent' },
+      { href: '/analysis-reports', label: '分析报告', icon: FileText, perm: 'ai:analysis_report' },
+      { href: '/compliance', label: '合规检查', icon: ShieldCheck,
+        perms: ['ai:compliance_alarm', 'ai:doc_update', 'ai:infrared_quality', 'ai:drill_audit'] },
+      // 日常运维：卡片落地页（变更统计 / 事件统计 / 变更预报），数据来自飞书园区群消息与综合管理平台
+      { href: '/ops', label: '日常运维', icon: CalendarClock,
+        perms: ['ai:change_notice', 'ai:incident_stats', 'ai:change_forecast'] },
       { href: '/scheduled-tasks', label: '定时任务', icon: Clock, perm: 'scheduled_task:manage' },
       // 名字保持「视频生成」（表单页：批量提交/看历史）；输入栏那个同名开关是"本轮对话里做视频"
       { href: '/video', label: '视频生成', icon: Clapperboard, perm: 'ai:video' },
@@ -244,6 +246,7 @@ export function PlatformShell({
       ...group,
       items: group.items.filter(item => {
         if (item.role) return (user?.roles || []).includes(item.role);
+        if (item.perms) return item.perms.some(hasPermission);
         if (item.perm) return hasPermission(item.perm);
         return true;
       }),

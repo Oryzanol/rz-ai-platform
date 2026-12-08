@@ -1,7 +1,7 @@
 """综合管理平台真实接口的声明式映射（method/path/参数位置/取值路径）。
 
-38 条 EndpointSpec（与 capabilities.py 的 56 条能力对应：38 条单接口一一映射，
-其余 18 条（pending / 五类工单列表与详情组合、变更统计、维护流程、演练计划等）为组合能力，
+40 条 EndpointSpec（与 capabilities.py 的 59 条能力对应：40 条单接口一一映射，
+其余 19 条（pending / 五类工单列表与详情组合、变更统计、维护流程、演练计划等）为组合能力，
 无 EndpointSpec，走 client.call 特判）：
 - query_person_by_name：GET /user/info/v2/{name}，data 即用户对象数组，原样返回。
 - query_person_by_id：POST /user/records/v2，body {uid,deptId,companyId}，
@@ -104,6 +104,14 @@
   分页 page + size（信封与 query_device_info 一致：records/total/current/pages/size），
   result_path 取 records，page_meta 保留分页元数据；deptId 走默认部门兜底，name/
   parentId 为可选过滤。
+- query_device_spares：POST /device/spares/list/v1，body {companyId,deptId,page,pageSize,
+  sparesName?}，部门备品备件分页（信封 {pageSize,pageCounts,count,deviceSparesVOS}），
+  result_path 取 deviceSparesVOS，page_meta 保留 count/pageSize/pageCounts；
+  sparesName 按名称模糊过滤（可选），deptId/companyId 走服务账号默认兜底。
+- query_device_spares_record：POST /device/spares/record/log/v1，body {companyId,deptId,
+  type,page,pageSize,sparesName?}，备件出入库记录分页（信封 {pageSize,pageCounts,count,
+  deviceSparesLogVOS}）。type 必填（1入库/2出库），record_type 传中文经 value_map 转 1/2；
+  result_path 取 deviceSparesLogVOS，page_meta 保留 count/pageSize/pageCounts。
 - query_company_list：GET /authority/userrole/v1/current/company，无参数，
   data 即公司对象数组，原样返回（供 agent 取 company_id / 查公司列表）。
 - query_user_list：GET /user/dept/v4/page，query {deptId,page,pageCount}，
@@ -199,6 +207,13 @@ class EndpointSpec:
   page_nested: bool = False
   time_to_ms: tuple[str, ...] = field(default_factory=tuple)
   value_map: dict[str, dict[str, str]] = field(default_factory=dict)
+  # 「遍历全部部门」声明（默认关，需能力本身支持才声明）：该接口上游只认单个 deptId、
+  # 空值返 0，单次调用无法跨部门。声明后，**不传 dept_id 即自动**枚举本公司全部部门
+  # 并发逐个查再合并（见 client._aggregate_depts），传 dept_id 仍只查该部门；
+  # 显式 all_depts=false 可强制单部门。见能力描述里的 dept_id / all_depts 参数。
+  aggregate_depts: bool = False
+  aggregate_records_key: str = ''  # 结果里记录列表的键（同 result_path，如 deviceSparesVOS / rows）
+  aggregate_dept_label: str = ''   # 合并时给每行补的部门名字段（如 deptName），便于跨部门归属
 
 
 # 约定：Capability.params 用 snake_case（与项目现有 dcim/mgmt mock 命名习惯一致），
@@ -433,6 +448,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     default_params={'isNew': '1', 'year': '@current_year'},
     result_path='detailList',
     page_meta=('planMain',),
+    aggregate_depts=True,
+    aggregate_records_key='detailList',
+    aggregate_dept_label='deptName',
   ),
   # query_equipment_maintenance_status（实测）：GET /plan/status/{year}/{companyId}，
   # year/companyId 在 path 占位符（company_id 经 param_map 反查，year 同名直接填），
@@ -471,6 +489,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     default_params={'page': '1', 'pageSize': '20'},
     result_path='rows',
     page_meta=('totalPage', 'totalCount'),
+    aggregate_depts=True,
+    aggregate_records_key='rows',
+    aggregate_dept_label='deptName',
   ),
   # query_equipment_maintenance_flow_detail（实测）：GET /maintain/flow/info/v1/{id}，
   # id 在 path 占位符（flow_id 经 param_map 反查填充），无其它参数。id 取自
@@ -539,6 +560,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     default_params={'page': '1', 'size': '20', 'type': '1'},
     result_path='taskTickets',
     page_meta=('total',),
+    aggregate_depts=True,
+    aggregate_records_key='taskTickets',
+    aggregate_dept_label='deptName',
   ),
   # query_infrared_device_type（实测）：GET /infrared/device/type/list/v1/{deptId}，
   # deptId 在 path 占位符（param_map 反查填充，同 query_device_group；path 占位符
@@ -573,6 +597,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     default_params={'page': '1', 'pageSize': '20'},
     result_path='infraredDeviceVOList',
     page_meta=('count', 'pageSize', 'pageCounts'),
+    aggregate_depts=True,
+    aggregate_records_key='infraredDeviceVOList',
+    aggregate_dept_label='deptName',
   ),
   # query_infrared_detect_device（实测）：POST /plan/list/device/info/v2。与 v1
   # （query_device_info）同参数 body {deptId,page,size}、同 MyBatis-Plus 信封
@@ -590,6 +617,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     default_params={'page': '1', 'size': '10000'},
     result_path='records',
     page_meta=('total', 'current', 'pages', 'size'),
+    aggregate_depts=True,
+    aggregate_records_key='records',
+    aggregate_dept_label='deptName',
   ),
   # query_device_group（实测）：GET /deviceGroup/v1/dept/{deptId}，deptId 在 path
   # 占位符（Capability 参数 dept_id 经 param_map 反查填充，同 query_dept_by_name）。
@@ -661,6 +691,52 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     result_path='records',
     page_meta=('total', 'current', 'pages', 'size'),
   ),
+  # query_device_spares（实测 2026-12-07）：POST /device/spares/list/v1，body
+  # {companyId,deptId,page,pageSize,sparesName?}。部门备品备件分页查询，sparesName
+  # 按名称模糊过滤（可选，不传返回该部门全部）。deptId/companyId 走服务账号默认
+  # 上下文兜底（defaults），page/pageSize 平铺，default_params 兜底 1/20。
+  # 信封：{pageSize,pageCounts,count,deviceSparesVOS[]}（实测 count=104 全量 / 3 带过滤器）。
+  'mgmt.query_device_spares': EndpointSpec(
+    method='POST',
+    path='/device/spares/list/v1',
+    param_location='json',
+    param_map={
+      'dept_id': 'deptId', 'company_id': 'companyId',
+      'spares_name': 'sparesName', 'page_size': 'pageSize',
+    },
+    page_style='page_pagesize',  # page + pageSize
+    defaults={'deptId': 'own_dept_id', 'companyId': 'company_id'},
+    default_params={'page': '1', 'pageSize': '20'},
+    result_path='deviceSparesVOS',
+    page_meta=('count', 'pageSize', 'pageCounts'),
+    aggregate_depts=True,
+    aggregate_records_key='deviceSparesVOS',
+    aggregate_dept_label='deptName',
+  ),
+  # query_device_spares_record（实测 2026-12-07）：POST /device/spares/record/log/v1，body
+  # {companyId,deptId,type,page,pageSize,sparesName?}，type **必填**（1入库/2出库；
+  # 3删除会报「参数异常」，删除日志是另一个接口，不接）。设备备件出入库记录分页查询，
+  # 信封 {pageSize,pageCounts,count,deviceSparesLogVOS[]}，行含 beforeStock/num/afterStock/
+  # operator/operationTime(ms)。record_type 传中文（入库/出库），经 value_map 转 1/2；
+  # 缺省默认 1（入库）。
+  'mgmt.query_device_spares_record': EndpointSpec(
+    method='POST',
+    path='/device/spares/record/log/v1',
+    param_location='json',
+    param_map={
+      'dept_id': 'deptId', 'company_id': 'companyId', 'record_type': 'type',
+      'spares_name': 'sparesName', 'page_size': 'pageSize',
+    },
+    page_style='page_pagesize',  # page + pageSize
+    defaults={'deptId': 'own_dept_id', 'companyId': 'company_id'},
+    default_params={'page': '1', 'pageSize': '20', 'type': '1'},
+    value_map={'type': {'入库': 1, '出库': 2}},
+    result_path='deviceSparesLogVOS',
+    page_meta=('count', 'pageSize', 'pageCounts'),
+    aggregate_depts=True,
+    aggregate_records_key='deviceSparesLogVOS',
+    aggregate_dept_label='deptName',
+  ),
   # query_company_list（实测）：GET /authority/userrole/v1/current/company，无参数，
   # data 即公司对象数组（companyId/companyName/kingdeeCompanyId 等），原样返回。
   # 供 agent 查公司列表/取 company_id（查其他公司数据的前置步骤）。
@@ -688,6 +764,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     result_path='users',
     page_meta=('count', 'pageCounts', 'pageSize'),
     default_params={'page': '1', 'pageCount': '20'},
+    aggregate_depts=True,
+    aggregate_records_key='users',
+    aggregate_dept_label='deptName',
   ),
   # query_dept_list（实测）：GET /authority/userrole/v3/current/dept，query
   # {companyId}。companyId 走服务账号默认公司兜底（defaults 取登录缓存 company_id，
@@ -801,6 +880,9 @@ ENDPOINTS: dict[str, EndpointSpec] = {
     time_to_ms=('startTime', 'endTime'),
     result_path='reviewAppointmentVOS',
     page_meta=('count', 'pageSize', 'pageCounts'),
+    aggregate_depts=True,
+    aggregate_records_key='reviewAppointmentVOS',
+    aggregate_dept_label='deptName',
   ),
   # query_review_appointment_detail：GET /review_appointments/detail/v1/{id}，id 在
   # path 占位符（appointment_id 经 param_map 反查填充，同 query_mindmap/query_dept_by_name）。

@@ -120,7 +120,7 @@ def _teaser(final_reply: str, limit: int = 110) -> str:
 
 
 @router.get('/presets')
-@require_permission('ai:agent')
+@require_permission('ai:analysis_report')
 async def list_report_presets(
   request: Request,
   offset: int = Query(0, ge=0),
@@ -249,7 +249,7 @@ async def _preset_run_or_404(run_id: str):
 
 
 @router.get('/presets/runs/{run_id}/metadata')
-@require_permission('ai:agent')
+@require_permission('ai:analysis_report')
 async def get_preset_run_metadata(run_id: str, request: Request):
   run, _task = await _preset_run_or_404(run_id)
   return {'ok': True, 'data': {'artifact_urls': run.artifact_urls,
@@ -257,7 +257,7 @@ async def get_preset_run_metadata(run_id: str, request: Request):
 
 
 @router.get('/presets/runs/{run_id}/messages')
-@require_permission('ai:agent')
+@require_permission('ai:analysis_report')
 async def get_preset_run_messages(run_id: str, request: Request):
   """报告正文（结论 + 图表）：按该次运行的 thread_id 拉会话消息。"""
   run, _task = await _preset_run_or_404(run_id)
@@ -269,7 +269,7 @@ async def get_preset_run_messages(run_id: str, request: Request):
 
 
 @router.get('/presets/runs/{run_id}/artifacts/{filename}')
-@require_permission('ai:agent')
+@require_permission('ai:analysis_report')
 async def download_preset_artifact(run_id: str, filename: str, request: Request):
   """报告产物下载（通常是 PDF）。共享报告，按 run 归属校验即可，无需用户归属。"""
   run, task = await _preset_run_or_404(run_id)
@@ -356,7 +356,7 @@ def _compliance_run_out(run) -> dict:
 
 
 @router.get('/compliance/spec')
-@require_permission('ai:agent')
+@require_permission('ai:compliance_alarm')
 async def get_compliance_spec(request: Request):
   """检查项注册表（页面空状态与筛选徽标的数据源）。"""
   from service.scheduled_task.compliance import checks
@@ -387,7 +387,7 @@ def _period_bounds(start: str, end: str) -> tuple[str | None, str | None]:
 
 
 @router.get('/compliance')
-@require_permission('ai:agent')
+@require_permission('ai:compliance_alarm')
 async def list_compliance_runs(
   request: Request,
   offset: int = Query(0, ge=0),
@@ -476,7 +476,7 @@ def _read_sheet(path, sheet_name: str, max_rows: int = 5000) -> tuple[list[str],
 
 
 @router.get('/compliance/runs/{run_id}/sheets')
-@require_permission('ai:agent')
+@require_permission('ai:compliance_alarm')
 async def get_compliance_run_sheets(run_id: str, request: Request):
   """本次产出的 sheet 清单 + 各检查项命中数（详情页顶部汇总卡带用）。"""
   from openpyxl import load_workbook
@@ -512,7 +512,7 @@ async def get_compliance_run_sheets(run_id: str, request: Request):
 
 
 @router.get('/compliance/runs/{run_id}/sheets/{key}')
-@require_permission('ai:agent')
+@require_permission('ai:compliance_alarm')
 async def get_compliance_sheet(run_id: str, key: str, request: Request):
   """单个检查项明细（预览与下载同一份文件；行数上限 5000 防呆）。"""
   from service.scheduled_task.compliance import checks
@@ -531,7 +531,7 @@ async def get_compliance_sheet(run_id: str, key: str, request: Request):
 
 
 @router.get('/compliance/runs/{run_id}/artifacts/{filename}')
-@require_permission('ai:agent')
+@require_permission('ai:compliance_alarm')
 async def download_compliance_artifact(run_id: str, filename: str, request: Request):
   """xlsx 下载（用户看到中文名，磁盘名保持 ASCII）。"""
   run, task = await _compliance_run_or_404(run_id)
@@ -606,7 +606,7 @@ async def _incident_run_or_404(run_id: str):
 
 
 @router.get('/incidents')
-@require_permission('ai:agent')
+@require_permission('ai:incident_stats')
 async def list_incident_periods(
   request: Request,
   periods: int = Query(4, ge=1, le=52),
@@ -764,7 +764,7 @@ def _incident_usable_runs(latest: dict) -> list[tuple[str, object, object]]:
 
 
 @router.get('/incidents/periods/{period_key}/sheets')
-@require_permission('ai:agent')
+@require_permission('ai:incident_stats')
 async def get_incident_period_sheets(period_key: str, request: Request):
   """整期（所有园区合并）的 Sheet 清单与行数 —— 大卡点开后看板顶部用。"""
   from openpyxl import load_workbook
@@ -804,7 +804,7 @@ async def get_incident_period_sheets(period_key: str, request: Request):
 
 
 @router.get('/incidents/periods/{period_key}/sheets/{name}')
-@require_permission('ai:agent')
+@require_permission('ai:incident_stats')
 async def get_incident_period_sheet(period_key: str, name: str, request: Request):
   """整期合并的单个 Sheet：列与 xlsx 完全一致。
 
@@ -863,7 +863,7 @@ async def get_incident_period_sheet(period_key: str, name: str, request: Request
 
 
 @router.get('/incidents/runs/{run_id}/artifacts/{filename}')
-@require_permission('ai:agent')
+@require_permission('ai:incident_stats')
 async def download_incident_artifact(run_id: str, filename: str, request: Request):
   """xlsx 下载（用户看到中文名，磁盘名保持 ASCII）。"""
   run, task = await _incident_run_or_404(run_id)
@@ -890,7 +890,7 @@ _DOC_PERIOD_RE = re.compile(r'^\d{4}-(0[1-9]|1[0-2])$')
 
 
 @router.get('/doc-update/overview')
-@require_permission('ai:agent')
+@require_permission('ai:doc_update')
 async def get_doc_update_overview(
   request: Request,
   period: str = Query('', description='历史期 YYYY-MM；空 = 最新一期'),
@@ -937,7 +937,7 @@ async def get_doc_update_overview(
 
 
 @router.post('/doc-update/sync')
-@require_permission('ai:agent')
+@require_permission('ai:doc_update')
 async def trigger_doc_update_sync(request: Request):
   """后台跑一期快照；已在跑则 `started=false`，不排队。
 
@@ -1014,7 +1014,7 @@ async def trigger_doc_update_sync(request: Request):
 
 
 @router.post('/doc-update/cancel')
-@require_permission('ai:agent')
+@require_permission('ai:doc_update')
 async def cancel_doc_update_sync(request: Request):
   """请求终止当前检查：写取消旗标，正在跑的 worker 在下一个进度点停下。
 
@@ -1036,7 +1036,7 @@ _SCREENSHOT_NAME_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
 
 @router.get('/doc-update/screenshots/{name}')
-@require_permission('ai:agent')
+@require_permission('ai:doc_update')
 async def get_doc_update_screenshot(name: str):
   """未找到项的目录截图（同步时自动截的那一张，见 `service/doc_update/screenshot.py`）。
 
@@ -1083,7 +1083,7 @@ def _ir_task_payload(task: dict, checked: dict | None) -> dict:
 
 
 @router.get('/infrared-quality/tasks')
-@require_permission('ai:agent')
+@require_permission('ai:infrared_quality')
 async def get_infrared_quality_tasks(
   request: Request,
   dept_id: str = Query('', description='部门 id；空 = 用第一个可用部门'),
@@ -1150,7 +1150,7 @@ async def get_infrared_quality_tasks(
 
 
 @router.post('/infrared-quality/check')
-@require_permission('ai:agent')
+@require_permission('ai:infrared_quality')
 async def trigger_infrared_quality_check(request: Request):
   """后台检测勾选的任务；租约被占则 `started=false`，不排队。"""
   from service.doc_update import depts as doc_depts
@@ -1202,7 +1202,7 @@ async def trigger_infrared_quality_check(request: Request):
 
 
 @router.get('/infrared-quality/records')
-@require_permission('ai:agent')
+@require_permission('ai:infrared_quality')
 async def get_infrared_quality_records(
   request: Request,
   run_id: str = Query('', description='本轮检测（合并各任务行）'),
@@ -1217,7 +1217,7 @@ async def get_infrared_quality_records(
 
 
 @router.get('/infrared-quality/image')
-@require_permission('ai:agent')
+@require_permission('ai:infrared_quality')
 async def get_infrared_quality_image(
   request: Request,
   task_id: str = Query(..., description='巡检任务 id'),
@@ -1240,7 +1240,7 @@ async def get_infrared_quality_image(
 # 口径见 service/drill_audit/weekly.py；页面只要求 DRILL_AUDIT_ENABLED，
 # 每周一自动审查另需 DRILL_AUDIT_WEEKLY_ENABLED（预设注册）。
 @router.get('/drill-audit/overview')
-@require_permission('ai:agent')
+@require_permission('ai:drill_audit')
 async def get_drill_audit_overview(
   request: Request,
   period: str = Query('', description='月份 YYYY-MM（空 = 最新）'),
@@ -1253,7 +1253,7 @@ async def get_drill_audit_overview(
 
 
 @router.post('/drill-audit/run')
-@require_permission('ai:agent')
+@require_permission('ai:drill_audit')
 async def trigger_drill_audit_run(request: Request):
   """后台审查演练周；已在跑则 `started=false`，不排队。
 
@@ -1334,7 +1334,7 @@ async def trigger_drill_audit_run(request: Request):
 
 
 @router.post('/drill-audit/roster')
-@require_permission('ai:agent')
+@require_permission('ai:drill_audit')
 async def refresh_drill_audit_roster(request: Request):
   """后台刷新看板用的演练计划清单（只拉计划，不下载不 OCR 不判定）。
 
@@ -1382,7 +1382,7 @@ async def refresh_drill_audit_roster(request: Request):
 
 
 @router.get('/drill-audit/weeks/{week_id}')
-@require_permission('ai:agent')
+@require_permission('ai:drill_audit')
 async def get_drill_audit_week(week_id: str, request: Request):
   """单周详情：周记录 + 逐组演练场景/人员分配/步骤时间轴/流程图/问题。"""
   from service.drill_audit import detail
@@ -1420,7 +1420,7 @@ def _change_notice_window(date_str: str) -> dict:
 
 
 @router.get('/change-notices/overview')
-@require_permission('ai:agent')
+@require_permission('ai:change_notice')
 async def get_change_notice_overview(
   request: Request,
   date: str = Query('', description='YYYY-MM-DD（空 = 今天）'),
@@ -1453,7 +1453,7 @@ async def get_change_notice_overview(
 
 
 @router.get('/change-notices/records')
-@require_permission('ai:agent')
+@require_permission('ai:change_notice')
 async def get_change_notice_records(
   request: Request,
   date: str = Query('', description='YYYY-MM-DD（空 = 今天）'),
@@ -1483,7 +1483,7 @@ _XLSX_MEDIA = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
 
 
 @router.get('/change-notices/export')
-@require_permission('ai:agent')
+@require_permission('ai:change_notice')
 async def export_change_notices(
   request: Request,
   date: str = Query('', description='YYYY-MM-DD（空 = 今天）'),
@@ -1499,6 +1499,16 @@ async def export_change_notices(
   from service.scheduled_task.change_notice import xlsx as notice_xlsx
 
   window = _change_notice_window(date)
+  # 导出前主动刷新最近群消息（飞书可原地编辑）。只在窗口贴近当前时刻（近 6h 内）才拉，
+  # 历史日期不会被编辑、省掉无谓的群消息请求；失败只告警、照常导出。
+  import logging
+  import time as _time
+
+  if int(_time.time()) - window['end_s'] < 6 * 3600:
+    try:
+      await notice_workflow.resync_recent()
+    except Exception as e:
+      logging.getLogger(__name__).warning('变更统计导出前刷新失败（继续导出）: %s', e)
   try:
     events = await notice_workflow.collect_events(
       window['start_s'], window['end_s'], None)
@@ -1520,7 +1530,7 @@ async def export_change_notices(
 
 
 @router.get('/change-forecast')
-@require_permission('ai:agent')
+@require_permission('ai:change_forecast')
 async def get_change_forecast(
   request: Request,
   date: str = Query('', description='YYYY-MM-DD（空 = 最新一期快照）'),
@@ -1539,7 +1549,7 @@ async def get_change_forecast(
 
 
 @router.post('/change-forecast/generate')
-@require_permission('ai:agent')
+@require_permission('ai:change_forecast')
 async def generate_change_forecast(
   request: Request,
   date: str = Query('', description='窗口起始日 YYYY-MM-DD（空 = 今天）'),
@@ -1560,7 +1570,7 @@ async def generate_change_forecast(
 
 
 @router.get('/change-forecast/export')
-@require_permission('ai:agent')
+@require_permission('ai:change_forecast')
 async def export_change_forecast(
   request: Request,
   date: str = Query('', description='快照窗口起始日 YYYY-MM-DD（空 = 最新一期快照）'),

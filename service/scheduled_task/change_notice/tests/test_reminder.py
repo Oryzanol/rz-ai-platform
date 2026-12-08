@@ -228,6 +228,145 @@ def test_send_cc():
   assert_equal(asyncio.run(_run('')), [], '空配置不抄送')
 
 
+def test_render_correction_notice():
+  """更正卡正文：报文被更正列当前计划起止；报文撤回无计划、只声明作废。"""
+  rec = {'park': '平湖AB', 'dc': 'M3M4', 'title': '风墙开机操作',
+         'sender_name': '张三', 'sender_id_type': 'open_id'}
+  ev = {'park': '平湖AB', 'dc': 'M3M4', 'title': '风墙开机操作',
+        'planned_start': datetime(2026, 12, 7, 9, 0, tzinfo=_TZ), 'actual_start': None}
+  text = reminder.render_correction_notice(
+    rec, ev, datetime(2026, 12, 7, 11, 0, tzinfo=_TZ))
+  assert '通知对象：张三' in text, '通知对象'
+  assert '地点：平湖AB园区M3M4' in text, '地点'
+  assert '变更名称：风墙开机操作' in text, '名称'
+  assert '变更计划开始时间：2026-12-07 09:00' in text, '当前计划开始'
+  assert '变更计划结束时间：2026-12-07 11:00' in text, '当前计划结束'
+  assert '变更报文已更正' in text and '作废' in text, '更正说明'
+
+  gone = reminder.render_correction_notice(rec, None)
+  assert '群内撤回' in gone and '作废' in gone, '撤回说明'
+  assert '变更计划开始时间' not in gone, '撤回不列计划'
+
+
+def test_scan_reconcile():
+  """孤儿提醒对账：编辑改了窗口（anchor 变 → rid 变）→ 旧记录 resolve；
+  更正后不再超时发更正卡作废、仍超时只撤销不发更正、同 rid 不动。"""
+  from service.scheduled_task.change_notice import build, config, extract, workflow
+
+  orig = {
+    'parse': workflow._parse_rows, 'build_events': build.build_events,
+    'resync': workflow.resync_recent, 'enrich': extract.enrich,
+    'park_map': config.park_chat_map, 'open_records': reminder._open_records,
+    'get': reminder._get, 'mark': reminder._mark_resolved,
+    'send_notice': reminder._send_notice, 'send_card': reminder._send_reminder_card,
+    'send_cc': reminder._send_cc, 'create': reminder._create,
+    'cc': reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS,
+    'ops': reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID,
+  }
+  state = {'events': [], 'records': [], 'get': {}, 'resolved': [], 'corrections': []}
+
+  async def fake_enrich(events):
+    return 0
+
+  async def fake_resync(hours=None):
+    return {}
+
+  async def fake_open_records():
+    return list(state['records'])
+
+  async def fake_get(rid):
+    return state['get'].get(rid)
+
+  async def fake_mark(rid, reason, now):
+    state['resolved'].append((rid, reason))
+
+  async def fake_create(*a, **k):
+    return None
+
+  async def fake_card(*a, **k):
+    return 'om_new'
+
+  async def fake_cc(*a, **k):
+    return None
+
+  async def fake_send_notice(open_id, title, text, template):
+    state['corrections'].append((open_id, title, text))
+    return 'om'
+
+  workflow._parse_rows = lambda *a, **k: []
+  build.build_events = lambda parsed: list(state['events'])
+  workflow.resync_recent = fake_resync
+  extract.enrich = fake_enrich
+  config.park_chat_map = lambda parks=None: {'廊坊': 'oc_x'}
+  reminder._open_records = fake_open_records
+  reminder._get = fake_get
+  reminder._mark_resolved = fake_mark
+  reminder._create = fake_create
+  reminder._send_reminder_card = fake_card
+  reminder._send_cc = fake_cc
+  reminder._send_notice = fake_send_notice
+  reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = ''
+  reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID = 'ou_ops'
+  try:
+    # A：编辑改了窗口且更正后不再超时（now 早于新截止）→ resolve「报文已更正」+ 更正卡
+    state['events'] = [_ev(source_message_ids=['om_edit'],
+                           planned_start=_dt(9), planned_end=_dt(11))]
+    state['records'] = [{'_id': 'old_rid', 'source_message_ids': ['om_edit'],
+                         'remind_open_id': 'ou_sender', 'sender_name': '张三'}]
+    state['get'] = {}
+    summary = asyncio.run(reminder.scan_once(now=_dt(10)))
+    assert_equal(summary['reconciled'], 1, 'A 孤儿记录被对账')
+    assert_equal(summary['corrected'], 1, 'A 误报发更正卡')
+    assert_equal(state['resolved'], [('old_rid', '报文已更正')], 'A resolve 原因')
+    assert_equal([c[0] for c in state['corrections']], ['ou_sender', 'ou_ops'],
+                 'A 更正卡发给原投递账号 + 运营中心')
+    assert state['corrections'][0][1] == '变更超时提醒 · 更正', 'A 更正卡标题'
+    assert '变更报文已更正' in state['corrections'][0][2], 'A 更正卡正文'
+
+    # B：编辑改了窗口但仍超时 → resolve，但不发更正（新提醒由首轮正常重发）
+    state['resolved'].clear()
+    state['corrections'].clear()
+    state['events'] = [_ev(source_message_ids=['om_edit2'],
+                           planned_start=_dt(9), planned_end=_dt(13))]
+    state['records'] = [{'_id': 'old_rid2', 'source_message_ids': ['om_edit2'],
+                         'remind_open_id': 'ou_s2'}]
+    state['get'] = {}
+    summary = asyncio.run(reminder.scan_once(now=_dt(14)))
+    assert_equal(summary['reconciled'], 1, 'B 孤儿记录被对账')
+    assert_equal(summary['corrected'], 0, 'B 仍超时不发更正')
+    assert_equal(summary['created'], 1, 'B 按新窗口重新提醒')
+    assert_equal(state['resolved'], [('old_rid2', '报文已更正')], 'B resolve 原因')
+    assert_equal(state['corrections'], [], 'B 不发更正卡')
+
+    # C：rid 未变（同一窗口仍超时）→ 交给正常逻辑，不对账、不 resolve
+    state['resolved'].clear()
+    ev_c = _ev(source_message_ids=['om_same'], planned_start=_dt(9), planned_end=_dt(13))
+    rid_c = reminder.reminder_id(ev_c)
+    state['events'] = [ev_c]
+    state['records'] = [{'_id': rid_c, 'source_message_ids': ['om_same'],
+                         'remind_open_id': 'ou_s3',
+                         'first_reminded_at': _dt(13, 45).isoformat()}]  # 15 分内不升级
+    state['get'] = {rid_c: {'_id': rid_c}}
+    summary = asyncio.run(reminder.scan_once(now=_dt(14)))
+    assert_equal(summary['reconciled'], 0, 'C 同 rid 不对账')
+    assert_equal(state['resolved'], [], 'C 不 resolve')
+  finally:
+    workflow._parse_rows = orig['parse']
+    build.build_events = orig['build_events']
+    workflow.resync_recent = orig['resync']
+    extract.enrich = orig['enrich']
+    config.park_chat_map = orig['park_map']
+    reminder._open_records = orig['open_records']
+    reminder._get = orig['get']
+    reminder._mark_resolved = orig['mark']
+    reminder._send_notice = orig['send_notice']
+    reminder._send_reminder_card = orig['send_card']
+    reminder._send_cc = orig['send_cc']
+    reminder._create = orig['create']
+    reminder.settings.CHANGE_REMINDER_CC_OPEN_IDS = orig['cc']
+    reminder.settings.CHANGE_REMINDER_OPS_OPEN_ID = orig['ops']
+
+
 def main():
   test_fingerprint()
   test_latest_planned_end()
@@ -243,6 +382,8 @@ def main():
   test_cc_open_ids()
   test_ops_open_id()
   test_send_cc()
+  test_render_correction_notice()
+  test_scan_reconcile()
   print('变更超时提醒自检通过')
 
 

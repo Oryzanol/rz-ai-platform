@@ -1,6 +1,6 @@
 """综合管理平台能力数据（真实接口，Phase 2）。
 
-56 条能力（38 条单接口一一映射、经联调核实可用；另 18 条组合能力 query_my_info /
+59 条能力（40 条单接口一一映射、经联调核实可用；另 19 条组合能力 query_my_info /
 query_pen_company_dept / query_event_ticket / query_pending_ticket / query_change_ticket /
 query_breakdown_ticket / query_question_ticket / query_threshold_ticket /
 query_supplier_ticket / query_change_statistics / query_equipment_maintenance_flow /
@@ -35,6 +35,8 @@ query_change_ticket_detail / query_supplier_ticket_detail / query_threshold_tick
 - mgmt.query_device_logic_type（系统类型下的子系统列表，按父系统 pid 分页，带关联设备数）
 - mgmt.query_device_major（设备专业类别，供配电/制冷/智能化）
 - mgmt.query_device_type（设备类型列表，分页，支持名称关键字/专业过滤）
+- mgmt.query_device_spares（部门备品备件库存台账，分页，按备件名称可选模糊过滤）
+- mgmt.query_device_spares_record（备件出入库记录，分页，按入库/出库类型 + 备件名称过滤）
 - mgmt.query_company_list（公司列表，取 company_id 的前置步骤）
 - mgmt.query_company_headcount（各公司在编人数，组合能力：服务端聚合每公司人数+全国合计，勿逐部门相加）
 - mgmt.query_user_list（部门人员列表，按部门分页，返回 uid 供后续查人）
@@ -517,12 +519,11 @@ CAPABILITIES: tuple[Capability, ...] = (
       '适用于「XX 的设备维护计划」「维护保养计划」「智能化/供配电/制冷类维护计划」'
       '「查某设备的维护计划」「设备维护进度」「维护进度/执行进度」「哪些维护项还没做/已完成」等'
       '查询。'
-      '公司/组织（部门）处理规则：用户问题中明确了公司或组织时，优先按用户所指'
-      '查询——先确定公司（query_company_list 按园区名定位 → query_dept_list(company_id)）'
-      '解析出 dept_id 传入；未指明时用'
-      '默认当前登录用户所属部门（ownDeptId，服务账号回退技术保障部），回复须明确'
-      '告知默认查询的公司/部门，并提示用户可选择其他公司/组织。parent_group 按问题'
-      '中的专业类别传（供配电/'
+      '公司/组织（部门）处理规则：用户问题中明确指定了某个部门时，先确定公司'
+      '（query_company_list 按园区名定位 → query_dept_list(company_id)）解析出 dept_id '
+      '传入，只查该部门；未指明部门时**不传 dept_id，平台自动遍历本公司全部部门**'
+      '（记录带 deptName，覆盖范围随结果 _query_scope.all_depts=true 如实说明）。'
+      'parent_group 按问题中的专业类别传（供配电/'
       '制冷/智能化），不指明则查全部类别；device_name 仅当用户明确提到具体设备'
       '（如「消防自动报警系统」）时才做模糊查询，否则不传；year 必填（默认当前'
       '年份）。数据量大（多条计划×每周）会被截断，回答进度类问题可汇总已见部分'
@@ -530,7 +531,8 @@ CAPABILITIES: tuple[Capability, ...] = (
       'query_person_maintenance_plan（按员工 uid 查该人员负责的维护工单）。'
     ),
     params={
-      'dept_id': '部门 id，可选；用户指明部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id），未指明用当前登录用户所属部门（服务账号回退技术保障部）',
+      'dept_id': '部门 id，可选；用户指明部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id）显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
+      'all_depts': '布尔字符串，可选。默认不传即自动遍历本公司全部部门；仅在用户明确要求「只查默认部门」时传 false 强制单部门（会如实披露兜底范围）',
       'device_name': '设备名称，可选；用户明确问某类设备时才传（模糊匹配，如「消防」）',
       'parent_group': '维护专业类别：供配电 / 制冷 / 智能化，可选；不传查全部类别',
       'year': '年份，必填；不传用当前年份（如 2026）',
@@ -568,12 +570,15 @@ CAPABILITIES: tuple[Capability, ...] = (
       '工单」「维护执行记录」「某台设备的维护历史」「主单/子单查询」等场景。'
       '支持主单号（maintenance_main_num）按主单返回其下全部子单、子单号'
       '（maintenance_num）按子单号返回该计划的历史执行记录，也支持按年份/周次/'
-      '状态/周期类型过滤。dept_id 默认当前登录用户所属部门（服务账号回退技术保障部）；year 可选（留空查全部年份）。'
+      '状态/周期类型过滤。用户明确指定部门时显式传 dept_id，只查该部门；未指定时'
+      '**不传 dept_id，平台自动遍历本公司全部部门**（记录带 deptName，覆盖范围随结果'
+      '_query_scope.all_depts=true 如实说明）。year 可选（留空查全部年份）。'
       '区别于 query_equipment_maintenance_plan（查维护计划安排/进度），本能力查'
       '实际维护工单执行记录。'
     ),
     params={
-      'dept_id': '部门 id，可选；默认当前登录用户所属部门（ownDeptId，服务账号回退技术保障部 23BaepxKklv）',
+      'dept_id': '部门 id，可选；用户明确指定部门时显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
+      'all_depts': '布尔字符串，可选。默认不传即自动遍历本公司全部部门；仅在用户明确要求「只查默认部门」时传 false 强制单部门（会如实披露兜底范围）',
       'year': '年份，可选（如 2026）；留空查全部年份',
       'week': '执行周次，可选（如 32）',
       'status': '执行状态，可选（实测 0=未执行，3=已完成；其余取值可能返回空）',
@@ -688,13 +693,15 @@ CAPABILITIES: tuple[Capability, ...] = (
       '设备 id、名称、红外设备类型、安装位置（installation_site / project）、温度'
       '上限（upper_limit_value）等。适用于「XX 红外类型下有哪些设备」「红外检测点位'
       '清单」「高压柜红外设备有哪些」等查询。infrared_device_type_id 必填（不带报'
-      '服务器错误），从 query_infrared_device_type 获取；dept_id 默认当前登录用户所属部门（服务账号回退技术保障部）。'
+      '服务器错误），从 query_infrared_device_type 获取；用户明确指定部门时显式传 '
+      'dept_id 只查该部门，未指定时**不传 dept_id，平台自动遍历本公司全部部门**'
+      '（记录带 deptName，覆盖范围随结果 _query_scope.all_depts=true 如实说明）。'
       '区别于 query_infrared_detect_device（查部门全量设备及关联状态）——本工具'
       '只查已纳入检测的设备。'
     ),
     params={
       'infrared_device_type_id': '红外设备类型 id，必填（从 query_infrared_device_type 获取，如高压柜 27mEIi1uDpd）',
-      'dept_id': '部门 id，可选；默认当前登录用户所属部门（ownDeptId，服务账号回退技术保障部 23BaepxKklv）',
+      'dept_id': '部门 id，可选；用户明确指定部门时显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
       'page': '页码，默认 1',
       'page_size': '每页条数，默认 20',
     },
@@ -711,12 +718,14 @@ CAPABILITIES: tuple[Capability, ...] = (
       '对应的红外设备类型 id）、association（是否已纳入红外检测）、'
       'upper_limit_value（温度上限，仅已关联设备有值）。适用于「红外检测覆盖哪些'
       '设备」「哪些设备还没纳入红外检测」「某设备的红外关联状态/温度上限」等查询。'
-      '默认一次返回全部（size=10000）。区别于 query_device_info（通用设备台账，'
+      '默认一次返回全部（size=10000）。用户明确指定部门时显式传 dept_id 只查该部门，'
+      '未指定时**不传 dept_id，平台自动遍历本公司全部部门**（记录带 deptName，覆盖范围'
+      '随结果 _query_scope.all_depts=true 如实说明）。区别于 query_device_info（通用设备台账，'
       '无红外信息）与 query_infrared_device_list（只查已纳入检测的设备明细）——'
       '本工具是红外温度检测的设备范围/关联状态一览。'
     ),
     params={
-      'dept_id': '部门 id，可选；默认当前登录用户所属部门（ownDeptId，服务账号回退技术保障部 23BaepxKklv），用户明确部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id）',
+      'dept_id': '部门 id，可选；用户明确指定部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id）显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
       'page': '页码，默认 1',
       'page_size': '每页条数，默认 10000（一次返回全部，与红外检测设备清单场景匹配）',
     },
@@ -824,6 +833,59 @@ CAPABILITIES: tuple[Capability, ...] = (
     kind='资源',
   ),
   Capability(
+    id='mgmt.query_device_spares',
+    name='查询部门备品备件',
+    description=(
+      '按部门分页查询综合管理平台的备品备件库存台账，返回备件名称、编码、规格型号、'
+      '生产厂家、单位、存放位置、库存数量与库存预警值等字段。适用于「查一下 A2 部门的'
+      '备品备件」「备件库存」「有没有过滤器的备件」等查询。spares_name 可选，按备件'
+      '名称模糊过滤，不传返回全部备件。用户明确指定部门时先确定公司'
+      '（query_company_list 按园区名定位 → query_dept_list(company_id) 取 dept_id）'
+      '显式传入，只查该部门；未指定时**不传 dept_id，平台自动遍历本公司全部部门**'
+      '（记录带 deptName，覆盖范围随结果 _query_scope.all_depts=true 如实说明，'
+      '绝不能说成「全部」而实际只查了默认部门）。'
+    ),
+    params={
+      'spares_name': '备件名称关键字，可选，模糊过滤（如「过滤器」）；不传返回全部备件',
+      'dept_id': '部门 id，可选；用户明确指定部门时先定公司再解析、显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
+      'all_depts': '布尔字符串，可选。默认不传即自动遍历本公司全部部门；仅在用户明确要求「只查默认部门」时传 false 强制单部门（会如实披露兜底范围）',
+      'company_id': '公司 id，可选；默认当前登录用户所属公司（服务账号回退润泽科技 27WqDiazDVr）',
+      'page': '页码，默认 1',
+      'page_size': '每页条数，默认 20',
+    },
+    category='device',
+    domain='device',
+    kind='资源',
+  ),
+  Capability(
+    id='mgmt.query_device_spares_record',
+    name='查询备件出入库记录',
+    description=(
+      '按部门分页查询综合管理平台的备品备件**入库/出库记录**（出入库管理），返回备件名称、'
+      '部门、属性、规格型号、生产厂家、单位、操作前库存(beforeStock)、本次数量(num)、'
+      '操作后库存(afterStock)、操作时间、操作人等字段。适用于「A2 本周入库了哪些备件」'
+      '「出库记录」「某个备件的出入库流水」等查询。record_type 必填：入库 / 出库（入参用中文，'
+      '服务端映射；缺省按入库）。spares_name 可选，按备件名称模糊过滤。用户明确指定部门时'
+      '先确定公司再解析 dept_id 显式传入，只查该部门；未指定时**不传 dept_id，平台自动'
+      '遍历本公司全部部门**（记录带 deptName，覆盖范围随结果 _query_scope.all_depts=true '
+      '如实说明，不得说成「全部」而只查了一个部门）。**注意：本工具只查询历史出入库流水，'
+      '不能登记入库/出库**。'
+    ),
+    params={
+      'record_type': '记录类型，必填：入库 / 出库',
+      'spares_name': '备件名称关键字，可选，模糊过滤（如「过滤器」）',
+      'dept_id': '部门 id，可选；用户明确指定部门时先定公司再解析、显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
+      'all_depts': '布尔字符串，可选。默认不传即自动遍历本公司全部部门；仅在用户明确要求「只查默认部门」时传 false 强制单部门（会如实披露兜底范围）',
+      'company_id': '公司 id，可选；默认当前登录用户所属公司（服务账号回退润泽科技 27WqDiazDVr）',
+      'page': '页码，默认 1',
+      'page_size': '每页条数，默认 20',
+    },
+    param_enums={'record_type': ('入库', '出库')},
+    category='device',
+    domain='device',
+    kind='资源',
+  ),
+  Capability(
     id='mgmt.query_pen_company_dept',
     name='查询我的公司及部门（流程服务）',
     description=(
@@ -871,9 +933,10 @@ CAPABILITIES: tuple[Capability, ...] = (
       '（结合 query_person_by_id / query_employee_ticket / query_person_inspection 等）。'
       '**可按专业筛选**：用户问「供配电/制冷/智能化专业的人」时传 profession（供配电/制冷/'
       '智能化/其他）。'
-      'dept_id 必填：用户明确部门时先确定公司（query_company_list 按园区名定位 → '
-      'query_dept_list(company_id)）再解析，未明确默认'
-      '当前登录用户所属部门（ownDeptId，服务账号回退技术保障部）。区别于 '
+      'dept_id 处理：用户明确指定部门时先确定公司（query_company_list 按园区名定位 → '
+      'query_dept_list(company_id)）再解析 dept_id 显式传入，只查该部门；未指定时'
+      '**不传 dept_id，平台自动遍历本公司全部部门**（记录带 deptName，覆盖范围随结果 '
+      '_query_scope.all_depts=true 如实说明）。区别于 '
       'query_person_by_name（按姓名跨部门模糊查人）。'
       '**仅单页明细**：每次调用返回一页（默认 20 条）；需要统计全量分布/汇总/占比'
       '（如「部门人员专业分布」）时，改用 analysis_load 物化全量后再聚合。'
@@ -881,7 +944,7 @@ CAPABILITIES: tuple[Capability, ...] = (
       'query_company_headcount（一次返回每公司人数+全国合计），不要逐部门调本工具再相加。**'
     ),
     params={
-      'dept_id': '部门 id，必填；默认当前登录用户所属部门（ownDeptId，服务账号回退技术保障部），用户明确部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id）',
+      'dept_id': '部门 id，可选；用户明确指定部门时先定公司（query_company_list 按园区名定位 → query_dept_list 取 dept_id）显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
       'profession': '专业，可选：供配电 / 制冷 / 智能化 / 其他',
       'page': '页码，默认 1',
       'page_size': '每页条数，默认 20',
@@ -1455,11 +1518,13 @@ CAPABILITIES: tuple[Capability, ...] = (
       '查询综合管理平台的配置任务列表（由专项检查表/固定模板生成的任务工单），返回每条'
       '任务的 id、名称、编号（RZKJ-RW-…）、关联模板、执行人、起止/创建时间、状态等。适用于'
       '「有哪些任务」「XX 专项检查任务」「查任务执行情况」等。type 默认 1=全部；'
-      'template_name 模糊匹配、status/executor_name 精确过滤，均可选。'
+      'template_name 模糊匹配、status/executor_name 精确过滤，均可选。用户明确指定'
+      '部门时显式传 dept_id 只查该部门；未指定时**不传 dept_id，平台自动遍历本公司'
+      '全部部门**（记录带 deptName，覆盖范围随结果 _query_scope.all_depts=true 如实说明）。'
     ),
     params={
       'type': '任务类型，可选，默认 1=全部',
-      'dept_id': '部门 id，可选，默认当前登录用户所属部门（服务账号回退）',
+      'dept_id': '部门 id，可选；用户明确指定部门时显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
       'template_name': '模板名称，可选，模糊匹配',
       'status': '状态，可选，精确过滤',
       'executor_name': '执行人姓名，可选，精确过滤',
@@ -1480,13 +1545,15 @@ CAPABILITIES: tuple[Capability, ...] = (
       '预约评审时间、改期时间、状态等。适用于「查评审预约」「XX 的变更评审安排在'
       '什么时候」「有哪些待评审的变更」等查询。是变更工单（query_change_ticket）'
       '审批流程中「评审会议预约」这一环节的记录，两者可结合查看变更全流程。'
-      'dept_id/company_id 留空时用服务账号默认部门/公司（技术保障部/润泽科技），'
-      '此时必须明确告知用户「默认查询的是技术保障部」，并提示可指定其他部门/公司。'
+      'dept_id 处理：用户明确指定部门时显式传 dept_id 只查该部门；未指定时**不传 '
+      'dept_id，平台自动遍历本公司全部部门**（记录带 deptName，覆盖范围随结果 '
+      '_query_scope.all_depts=true 如实说明，绝不能说成「全部」而实际只查了默认部门）。'
+      'company_id 留空时用服务账号默认公司（润泽科技）。'
       'start_time/end_time 可选，格式 YYYY-MM-DD，不传查全部时间范围。'
     ),
     params={
       'type': '预约类型编码，可选，含义待核实，默认 0',
-      'dept_id': '部门 id，可选；留空默认当前登录用户所属部门（服务账号回退技术保障部），需告知用户默认范围',
+      'dept_id': '部门 id，可选；用户明确指定部门时显式传入，只查该部门；**不传时平台自动遍历本公司全部部门**（不是只查默认部门）',
       'company_id': '公司 id，可选；留空默认当前登录用户所属公司（服务账号回退润泽科技），需告知用户默认范围',
       'start_time': '开始时间（格式 YYYY-MM-DD），可选，不传查全部时间范围',
       'end_time': '结束时间（格式 YYYY-MM-DD），可选，不传查全部时间范围',

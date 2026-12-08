@@ -20,6 +20,14 @@ const ALL_PERMISSIONS: { key: string; label: string }[] = [
   { key: 'ai:fire_safety', label: '消防配置' },
   { key: 'ai:video', label: '视频生成' },
   { key: 'ai:agent', label: 'AI Agent 对话' },
+  { key: 'ai:analysis_report', label: '分析报告' },
+  { key: 'ai:change_notice', label: '日常运维 · 变更统计' },
+  { key: 'ai:incident_stats', label: '日常运维 · 事件统计' },
+  { key: 'ai:change_forecast', label: '日常运维 · 变更预报' },
+  { key: 'ai:compliance_alarm', label: '合规检查 · 告警不合规' },
+  { key: 'ai:doc_update', label: '合规检查 · 文档更新' },
+  { key: 'ai:infrared_quality', label: '合规检查 · 红外质量检测' },
+  { key: 'ai:drill_audit', label: '合规检查 · 应急演练审查' },
   { key: 'scheduled_task:manage', label: '定时任务管理' },
   // 注意：**故意不列 system:admin** —— 后端 update_user_permissions 会把非 admin 角色的
   // system:admin 静默剥掉（admin.py 的护栏），列出来只会让管理员"勾了却没生效"

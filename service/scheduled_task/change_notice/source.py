@@ -21,8 +21,12 @@ _MESSAGES_SQL = (
   ' WHERE create_time >= %s AND create_time < %s'
 )
 
+# fp = 正文内容指纹（按 id 排序后拼接取 md5）：飞书消息**原地编辑**只改 text、不改
+# id/create_time，count 与 max_id 都不变 —— 单靠水位无法令缓存/快照失效，追加 fp。
+# `E'\x1f'` 是 PG 转义字符串里的单元分隔符，避免正文间粘连产生歧义。
 _STATS_SQL = (
-  'SELECT count(*) AS n, COALESCE(max(id), 0) AS max_id'
+  'SELECT count(*) AS n, COALESCE(max(id), 0) AS max_id,'
+  "       md5(COALESCE(string_agg(COALESCE(text, ''), E'\\x1f' ORDER BY id), '')) AS fp"
   f'  FROM {TABLE}'
   ' WHERE create_time >= %s AND create_time < %s'
 )
@@ -74,10 +78,11 @@ def load_messages(start_s: int, end_s: int,
 
 
 def message_stats(start_s: int, end_s: int,
-                  chat_ids: list[str] | None = None) -> tuple[int, int]:
-  """窗口内消息数与最大自增 id（作结果缓存的水位）。
+                  chat_ids: list[str] | None = None) -> tuple[int, int, str]:
+  """窗口内消息数、最大自增 id、正文内容指纹（作结果缓存的水位）。
 
-  新增（含回补）与撤回删行都会改变其中一项 —— 缓存键因此自动失效，
+  新增（含回补）与撤回删行都会改变 count/max_id；飞书消息**原地编辑**只改正文，
+  count/max_id 都不变，靠 `fp`（全文 md5）才能让缓存/快照失效。缓存键因此自动失效，
   不需要额外的「刷新」参数，也不会把过期结果当新结果返回。
   """
   sql = _STATS_SQL
@@ -90,7 +95,9 @@ def message_stats(start_s: int, end_s: int,
     with repo.conn.cursor() as cur:
       cur.execute(sql, args)
       row = cur.fetchone()
-      return (int(row['n'] or 0), int(row['max_id'] or 0)) if row else (0, 0)
+      if not row:
+        return (0, 0, '')
+      return (int(row['n'] or 0), int(row['max_id'] or 0), str(row['fp'] or ''))
   finally:
     repo.close()
 
