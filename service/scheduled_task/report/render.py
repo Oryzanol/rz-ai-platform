@@ -1912,9 +1912,16 @@ async def draw_level_duration(ds_dir: Path, by_level: dict) -> None:
   await run_in_sandbox(code, ds_dir, label='影响时长出图')
 
 
-async def render_pdf(ds_dir: Path, pdf_name: str) -> Path:
-  """把 ds_dir/report.html 用沙箱内置的 render_pdf（缺省套统一 CSS）转成 PDF。"""
-  code = f"render_pdf('report.html', {pdf_name!r})\nprint('pdf ready')\n"
+async def render_pdf(ds_dir: Path, pdf_name: str, *, css_extra: str = '') -> Path:
+  """把 ds_dir/report.html 用沙箱内置的 render_pdf（缺省套统一 CSS）转成 PDF。
+
+  css_extra 只追加给这一次渲染，盖在统一样式后面，不改别的报告。
+  """
+  if css_extra:
+    code = (f"render_pdf('report.html', {pdf_name!r}, css=_RZ_CSS + {css_extra!r})\n"
+            "print('pdf ready')\n")
+  else:
+    code = f"render_pdf('report.html', {pdf_name!r})\nprint('pdf ready')\n"
   await run_in_sandbox(code, ds_dir, label='PDF 渲染')
   pdf_path = ds_dir / pdf_name
   if not pdf_path.is_file():
