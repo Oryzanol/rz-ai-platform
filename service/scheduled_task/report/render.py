@@ -682,32 +682,36 @@ def _overdue_summary_html(summary: str) -> str:
 
 
 def _overdue_status_note(rows: list[dict]) -> str:
-  """按「超时情况」分桶给一句确定性汇总（不依赖模型计数，防模型算错类别数）。"""
+  """按「超时情况」分桶给一句确定性汇总（不依赖模型计数，防模型算错类别数）。
+
+  四类取值与提示词一一对应：实际处置耗时较长 / 等待外部支持 / 处置完成未及时关单 / 至今未关单。
+  注意「处置完成未及时关单」含「未关单」子串，必须先判 drag 再判 open。
+  """
   buckets = {'labor': 0, 'wait': 0, 'drag': 0, 'open': 0}
   for r in rows:
     s = str(r.get('status') or '')
-    if '实际作业' in s or '作业耗时' in s:
+    if '实际处置' in s or '耗时较长' in s:
       buckets['labor'] += 1
-    elif '该关单' in s:
+    elif '未及时关单' in s:
       buckets['drag'] += 1
-    elif '未关单' in s:
+    elif '未关单' in s or '尚未关' in s:
       buckets['open'] += 1
-    elif '正常' in s or '等待' in s:
+    elif '等待' in s or '外部' in s:
       buckets['wait'] += 1
   parts = []
   if buckets['labor']:
-    parts.append(f'{buckets["labor"]} 单属实际作业耗时长')
+    parts.append(f'{buckets["labor"]} 单属实际处置耗时较长')
   if buckets['wait']:
-    parts.append(f'{buckets["wait"]} 单属正常等待外部（等备件/厂家/观察期）')
+    parts.append(f'{buckets["wait"]} 单属等待外部支持（备件/厂家/审批/观察期）')
   if buckets['drag']:
-    parts.append(f'{buckets["drag"]} 单属该关单却拖了')
+    parts.append(f'{buckets["drag"]} 单属处置完成未及时关单')
   if buckets['open']:
-    parts.append(f'{buckets["open"]} 单至今未关单')
+    parts.append(f'{buckets["open"]} 单属至今未关单')
   if not parts:
     return ''
   issue = buckets['drag'] + buckets['open']
-  tail = (f'；其中 {issue} 单为流程问题、需关注。' if issue
-          else '；均为正常运行，无需专项关注。')
+  tail = (f'；其中 {issue} 单属流程问题，需关注。' if issue
+          else '；均属正常运行，无需专项关注。')
   return f'上述 {len(rows)} 单超时：' + '、'.join(parts) + tail
 
 
