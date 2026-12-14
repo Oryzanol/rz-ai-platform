@@ -93,9 +93,20 @@ async def _preset_tasks(*, include_disabled: bool = True) -> dict[str, dict]:
     query['enabled'] = True
   cursor = mongodb_manager.db[TASKS_COLLECTION].find(query)
   out: dict[str, dict] = {}
+  best: dict[str, tuple[int, object]] = {}
   async for d in cursor:
-    if report_tpl.is_preset_key(d.get('template_id', '')):
-      out[d['template_id']] = d
+    key = d.get('template_id', '')
+    if not report_tpl.is_preset_key(key):
+      continue
+    # 同一 key 多文档（历史 4-worker 并发 ensure 竞态遗留）时**确定性**选一条：
+    # 启用优先、再 `_id` 升序取最早。与调度器口径一致——`get_due_tasks()` 只跑 enabled，
+    # `disable_duplicate_system_tasks()`/`enable_system_tasks()` 也都保留「最早启用」那条。
+    # 旧的「无排序 find + 后写覆盖」会取到不确定的那条（有时是停用副本），按它的 task_id
+    # 过滤 run 就看不到调度器实际跑出来的报告（2026-12 W50 全国/佛山/惠州/重庆故障周报即此因）。
+    rank = (0 if d.get('enabled') else 1, d.get('_id'))
+    if key not in best or rank < best[key]:
+      best[key] = rank
+      out[key] = d
   return out
 
 
