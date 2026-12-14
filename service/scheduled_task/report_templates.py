@@ -375,7 +375,7 @@ def preset_meta(key: str, name: str = '') -> dict | None:
   space_label = '全国' if park == _NATIONWIDE else f'{park}园区'
   if ticket_id == 'training':
     from config.settings import settings
-    space_label = '全国各园区' if settings.TRAINING_SCOPE_ID == 'nationwide' else ('廊坊润泽园区' if settings.TRAINING_DEPARTMENTS_FILE else '廊坊园区 / 运维部')
+    space_label = '全国' if settings.TRAINING_SCOPE_ID == 'nationwide' else ('廊坊润泽园区' if settings.TRAINING_DEPARTMENTS_FILE else '廊坊园区 / 运维部')
   return {
     'key': key,
     'name': name or preset_name(ticket_id, park, period),
@@ -385,7 +385,7 @@ def preset_meta(key: str, name: str = '') -> dict | None:
     'space': 'nationwide' if park == _NATIONWIDE else 'by_park',
     'space_label': space_label,
     'park': park,               # 'nationwide' 或园区短名
-    'park_label': ('全国各园区' if park == _NATIONWIDE else f'{park}园区') if ticket_id == 'training' else space_label,
+    'park_label': ('全国' if park == _NATIONWIDE else f'{park}园区') if ticket_id == 'training' else space_label,
     'period': period,
     'period_label': PERIODS[period]['label'],
     'capability_id': _TICKET_BY_ID[ticket_id]['capability'],
