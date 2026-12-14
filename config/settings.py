@@ -943,7 +943,7 @@ class Settings(BaseSettings):
   # 平湖A1 与 平湖B1 不是同一套平台、不能共用一个 AK/SK。解析顺序：
   #   SECURITY_INSTANCES（内联 JSON）→ SECURITY_INSTANCES_FILE（文件）→ 单套 BASE_URL/APP_KEY/APP_SECRET。
   # 实例名 = 园区/地点标签，是 param_enums['instance'] 的取值；多实例未指定即报错列候选（不猜）。
-  SECURITY_ENABLED: bool = False       # 安防平台开关，默认关闭（开发完成后生产也保持关闭）
+  SECURITY_ENABLED: bool = True      # 安防平台开关，默认关闭（开发完成后生产也保持关闭）
   SECURITY_INSTANCES: str = ''         # JSON 数组：[{name,base_url,app_key,app_secret,timeout?,verify_tls?}]
   SECURITY_INSTANCES_FILE: str = ''    # 可选：JSON 文件路径（园区多/含密钥时更易维护，可挂卷）
   SECURITY_BASE_URL: str = ''          # 兼容单套：仅当上面两项都为空时，用它组一个「默认」实例
