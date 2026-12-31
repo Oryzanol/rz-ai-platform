@@ -266,6 +266,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
       logger.warning('安防空间台账同步启动失败: %s', e)
 
+  # 系统监控：后台常驻采集，结果落 Mongo；页面只读库，不在请求路径上 SSH
+  try:
+    from service.monitor.worker import start_background as monitor_start
+    await monitor_start()
+  except Exception as e:
+    logger.warning('系统监控后台采集启动失败: %s', e)
+
   # 预热：把 agent/平台工具/LangGraph 图的构建提前到启动时后台做，
   # 避免每个 worker 的**首个用户请求**承担 2–3s 冷启动（多 worker 时各进程各预热一次）。
   async def _warmup_agent():
@@ -350,6 +357,11 @@ async def lifespan(app: FastAPI):
       await topology_stop()
     except Exception:
       pass
+  try:
+    from service.monitor.worker import stop_background as monitor_stop
+    await monitor_stop()
+  except Exception:
+    pass
   mongodb_manager.close()
   redis_manager.close()
   # Agent Checkpointer 清理（PostgreSQL 模式需关闭连接池）

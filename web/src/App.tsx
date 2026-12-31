@@ -28,6 +28,7 @@ import UsersPage from './pages/admin/UsersPage';
 import RolesPage from './pages/admin/RolesPage';
 import ApprovalsPage from './pages/admin/ApprovalsPage';
 import AuditLogsPage from './pages/admin/AuditLogsPage';
+import MonitorPage from './pages/MonitorPage';
 
 export default function App() {
   const loadFromStorage = useAuthStore((s) => s.loadFromStorage);
@@ -102,6 +103,9 @@ export default function App() {
           } />
           <Route path="/auth-center" element={
             <ProtectedRoute><AuthCenterPage /></ProtectedRoute>
+          } />
+          <Route path="/monitor" element={
+            <ProtectedRoute requirePerm="system:admin"><MonitorPage /></ProtectedRoute>
           } />
           <Route path="/admin" element={
             <ProtectedRoute requirePerm="system:admin"><AdminLayout /></ProtectedRoute>

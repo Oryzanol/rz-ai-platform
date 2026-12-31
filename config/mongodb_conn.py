@@ -181,6 +181,15 @@ class MongoDBManager:
       [('resolved_at', ASCENDING), ('escalated_at', ASCENDING)]
     ))
 
+    # 系统监控：快照按服务覆盖；错误按指纹去重，expire_at 到期由 Mongo TTL 删除
+    await _safe_index('monitor_snapshots', lambda: db.monitor_snapshots.create_index('service_id'))
+    await _safe_index('monitor_errors', lambda: db.monitor_errors.create_index(
+      [('service_id', ASCENDING), ('time', DESCENDING)]
+    ))
+    await _safe_index('monitor_errors', lambda: db.monitor_errors.create_index(
+      'expire_at', expireAfterSeconds=0
+    ))
+
     if errors:
       import logging
       logging.getLogger(__name__).warning('部分索引创建跳过: %s', '; '.join(errors))

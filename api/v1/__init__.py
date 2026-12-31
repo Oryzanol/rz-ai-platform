@@ -16,6 +16,7 @@ from api.v1.wechat import router as wechat_router
 from api.v1.skills import router as skills_router
 from api.v1.tools import router as tools_router
 from api.v1.integrations import router as integrations_router
+from api.v1.monitor import router as monitor_router
 
 api_v1_router = APIRouter(prefix='/api/v1')
 api_v1_router.include_router(health_router, tags=['health'])
@@ -34,6 +35,7 @@ api_v1_router.include_router(wechat_router, tags=['wechat'])
 api_v1_router.include_router(skills_router, tags=['skills'])
 api_v1_router.include_router(tools_router, tags=['tools'])
 api_v1_router.include_router(integrations_router, tags=['integrations'])
+api_v1_router.include_router(monitor_router, tags=['monitor'])
 
 if settings.AGENT_ENABLED:
   from api.v1.agent import router as agent_router
