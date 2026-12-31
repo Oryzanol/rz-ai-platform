@@ -114,6 +114,16 @@ def test_breakdown_quality_and_extra_rows_order():
   assert got['overall'] == '高'
 
 
+def test_breakdown_over_6h_uses_valid_base():
+  """超时率分母优先取 `quality['over_6h_base']`（有效处理时长单数），缺则回落总量。"""
+  stats = {'total': 100,
+           'quality': {'over_6h_rate': 49.7, 'over_6h_n': 1229, 'over_6h_base': 2474,
+                       'reject_rate': 5}}
+  rows = _by_name(R.evaluate(stats, BREAKDOWN_SPEC)['rows'])
+  assert rows['处理超时占比']['口径'] == \
+         '处理时长超过 6 小时的故障单占比（1229 / 2474 单）', rows['处理超时占比']
+
+
 def test_extra_rows_capped_but_quality_rows_not():
   """补充风险项最多 2 行，**质量行不占名额**；无质量行的类型仍是 4 行上限。"""
   event = {'total': 100,

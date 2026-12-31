@@ -74,11 +74,15 @@ async def _notify_outcome(task, run, status, final_text: str, error: str) -> Non
     )
 
 
-async def run_compliance_task(task) -> None:
-  """跑一期不合规检查。**不抛异常**（全部落库），成败由运行记录与通知体现。"""
+async def run_compliance_task(task, window=None) -> None:
+  """跑一期不合规检查。**不抛异常**（全部落库），成败由运行记录与通知体现。
+
+  `window`（可选，`checks.shift_window_for` 同形 dict）用于按原期号补跑：给了就只用它，
+  不再按当前时刻算窗口。
+  """
   run_id = uuid.uuid4().hex
   thread_id = f'rz-agent-sched-{task.task_id}-{run_id}'
-  window = checks.shift_window()
+  window = window or checks.shift_window()
   run = await repo.create_run(task.task_id, run_id=run_id, thread_id=thread_id,
                               preset_key=task.template_id, period_key=window['key'],
                               period_label=window['label'])

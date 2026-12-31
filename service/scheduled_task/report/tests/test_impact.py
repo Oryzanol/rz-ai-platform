@@ -231,8 +231,38 @@ def test_high_level_render_table_one_row_per_dimension():
   assert '0级 1（33.3%）' in html and '1级 2（66.7%）' in html, html
   assert '供配电 2（66.7%）、制冷 1（33.3%）' in html, html
   assert '廊坊园区 3（100%）' in html, html
-  assert html.count('<td>成因归类（按单首命中）</td>') == 1, html
+  assert html.count('<td>成因归类（按单）</td>') == 1, html
   assert '温度/湿度/漏水 1（33.3%）' in html, html
+
+
+def test_high_level_counts_records_when_same_ticket_no():
+  """同编号多单各自算一单（按 ticketId 精确取详情），级别分布只含 0–1 级。"""
+  a = _row('RZKJ-PH-B1M1-GPD-SJ-20260104-1', '0天0小时10分钟', 级别='3')
+  a['ticketId'] = 'id-3'
+  b = _row('RZKJ-PH-B1M1-GPD-SJ-20260104-1', '0天0小时30分钟', 级别='0')
+  b['ticketId'] = 'id-0'
+  c = _row('T-1', '0天1小时0分钟', 级别='1')
+  c['ticketId'] = 'id-1'
+  out = analyze_high_level([b, c])
+  assert out['n'] == 2, out
+  assert {r['类别']: r['单数'] for r in out['level_counts']} == {'0级': 1, '1级': 1}, \
+    out['level_counts']
+  out2 = analyze_high_level([b, a, c])
+  assert out2['n'] == 3, out2
+
+
+def test_rec_pairs_uses_exact_ticket_id_hint():
+  """工作流按记录解析详情目标：`(no, id)` 精确取那一条，裸编号展开该号全部记录。"""
+  from service.scheduled_task.report.workflow import _rec_pairs
+  recs = [
+    {'ticketNo': 'N1', 'ticketId': 'a', 'level': 3},
+    {'ticketNo': 'N1', 'ticketId': 'b', 'level': 0},
+    {'ticketNo': 'N2', 'ticketId': 'c', 'level': 1},
+  ]
+  assert _rec_pairs(recs, [('N1', 'b')]) == [('N1', 'b')], _rec_pairs(recs, [('N1', 'b')])
+  assert _rec_pairs(recs, ['N1']) == [('N1', 'a'), ('N1', 'b')]
+  assert _rec_pairs(recs, [('N2', 'c'), ('N1', 'b')]) == [('N2', 'c'), ('N1', 'b')]
+  assert _rec_pairs(recs) == [('N1', 'a'), ('N1', 'b'), ('N2', 'c')]
 
 
 if __name__ == '__main__':

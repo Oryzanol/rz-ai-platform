@@ -19,6 +19,7 @@ setup_logging(level='INFO')
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import uvicorn
 
 from config.settings import settings
@@ -90,30 +91,24 @@ app.add_middleware(TraceIdMiddleware)
 
 @app.get('/api/v1/health')
 async def health():
-  """轻量探活（Dockerfile HEALTHCHECK）：只查 Mongo + Redis。"""
-  checks = {}
+  """对外探活：只回 200 {"ok": true} / 503 {"ok": false}，失败细节只记日志。"""
   ok = True
 
   try:
     await mongodb_manager.client.server_info()
-    checks['mongodb'] = 'ok'
   except Exception as e:
-    checks['mongodb'] = str(e)
+    logger.warning('探活失败：MongoDB 不可用：%s', e)
     ok = False
 
   try:
     redis_manager.client.ping()
-    checks['redis'] = 'ok'
   except Exception as e:
-    checks['redis'] = str(e)
+    logger.warning('探活失败：Redis 不可用：%s', e)
     ok = False
 
-  return {
-    'ok': ok,
-    'name': settings.PROJECT_NAME,
-    'version': settings.VERSION,
-    'checks': checks,
-  }
+  if not ok:
+    return JSONResponse({'ok': False}, status_code=503)
+  return {'ok': True}
 
 
 from api.v1.integrations import router as integrations_router

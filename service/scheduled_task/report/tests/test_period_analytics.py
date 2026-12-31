@@ -332,27 +332,31 @@ def test_empty_window_degrades():
 
 
 def test_event_yearly_high_level_targets():
-  """年度/月度事件都写上 0–1 级重点单目标（去重保序）；周报不写该键。"""
+  """年度/月度事件按**记录**写 0–1 级重点单目标（同编号多单各算一单）；周报不写该键。"""
   rows = [
-    _event_row('T1', 2026, 1, 5, 'X', level=1),
-    _event_row('T2', 2026, 1, 6, 'Y', level=2),
-    _event_row('T0', 2026, 2, 1, 'Z', level=0),
-    _event_row('T1', 2026, 3, 1, 'X', level=1),     # 重复编号只留一次
-    _event_row('T3', 2026, 4, 2, 'W', level=4),
+    {**_event_row('T1', 2026, 1, 5, 'X', level=1), 'ticketId': 'id1'},
+    {**_event_row('T2', 2026, 1, 6, 'Y', level=2), 'ticketId': 'id2'},
+    {**_event_row('T0', 2026, 2, 1, 'Z', level=0), 'ticketId': 'id0'},
+    {**_event_row('T1', 2026, 3, 1, 'X', level=1), 'ticketId': 'id1b'},  # 同编号另一张单
+    # 同编号不同级：2 级那张不进目标，只取 1 级这张
+    {**_event_row('T2', 2026, 3, 2, 'Y', level=1), 'ticketId': 'id2b'},
+    {**_event_row('T3', 2026, 4, 2, 'W', level=4), 'ticketId': 'id3'},
   ]
   df = pd.DataFrame(rows)
   s = compute_stats(df, pd.DataFrame(), dict(_WIN_YEAR, scope='廊坊园区'))
-  assert s['high_level_targets'] == ['T1', 'T0'], s['high_level_targets']
-  assert s['high_level_n'] == 2, s['high_level_n']
+  assert s['high_level_targets'] == ['T1', 'T0', 'T1', 'T2'], s['high_level_targets']
+  assert s['high_level_ids'] == ['id1', 'id0', 'id1b', 'id2b'], s['high_level_ids']
+  assert s['high_level_n'] == 4, s['high_level_n']
   wk = compute_stats(df, pd.DataFrame(), {
     'period': 'weekly', 'scope': '廊坊园区',
     'cur': ('2026-01-01', '2026-01-07'), 'prev': ('2025-12-25', '2025-12-31')})
-  assert 'high_level_targets' not in wk and 'high_level_n' not in wk, list(wk)
+  assert not ({'high_level_targets', 'high_level_ids', 'high_level_n'} & set(wk)), list(wk)
   mo = compute_stats(df, pd.DataFrame(), {
     'period': 'monthly', 'scope': '廊坊园区',
     'cur': ('2026-01-01', '2026-01-31'), 'prev': ('2025-12-01', '2025-12-31')})
-  assert mo['high_level_targets'] == ['T1', 'T0'], mo['high_level_targets']
-  assert mo['high_level_n'] == 2, mo['high_level_n']
+  assert mo['high_level_targets'] == ['T1', 'T0', 'T1', 'T2'], mo['high_level_targets']
+  assert mo['high_level_ids'] == ['id1', 'id0', 'id1b', 'id2b'], mo['high_level_ids']
+  assert mo['high_level_n'] == 4, mo['high_level_n']
 
 
 def main() -> int:

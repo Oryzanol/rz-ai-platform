@@ -4,6 +4,7 @@ import { useAuthStore } from './stores/authStore';
 import ProtectedRoute from './components/ProtectedRoute';
 import { ConfirmProvider } from './components/confirm-dialog';
 import LoginPage from './pages/LoginPage';
+import SsoPage from './pages/SsoPage';
 import OverviewPage from './pages/OverviewPage';
 import InnovationPage from './pages/InnovationPage';
 import ChatPage from './pages/ChatPage';
@@ -41,6 +42,7 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/sso" element={<SsoPage />} />
 
           <Route path="/" element={
             <ProtectedRoute><OverviewPage /></ProtectedRoute>

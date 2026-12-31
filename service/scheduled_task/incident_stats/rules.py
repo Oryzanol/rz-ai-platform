@@ -111,6 +111,27 @@ def is_ignored_report(title: str, text: str = '') -> bool:
   return is_ignored_bare_sos(text or title)
 
 
+# 纯进展消息（「进展同步N」/【进展描述】）的识别：它不是独立事件，是同群时间线上
+# 前一个事件的进展。只认「身份字段」——完整事件卡片即便带 进展同步 块也有身份字段。
+_PROGRESS_MARKER_RE = re.compile(
+  r'进展同步|(?:【|\[)\s*进展描述\s*(?:】|\])|进展描述\s*[：:]')
+
+_IDENTITY_LABEL_RE = re.compile(
+  r'(?:【|\[)\s*(?:事件发生时间|发生时间|告警时间|发生日期|事件概述|事件名称|告警内容'
+  r'|事件类型|告警值|告警数值|当前值|地点|位置|机房)\s*(?:】|\])'
+  r'|(?:事件发生时间|发生时间|告警时间|发生日期|事件概述|事件名称|告警内容'
+  r'|事件类型|告警值|告警数值|当前值|地点|位置|机房)\s*[：:]'
+  r'|速报|首报|<告警产生>')
+
+
+def is_progress_only(text: str) -> bool:
+  """纯进展消息：有进展标记且没有任何事件身份字段（通报时间/通报人 不算身份）。"""
+  s = text or ''
+  if not _PROGRESS_MARKER_RE.search(s):
+    return False
+  return not _IDENTITY_LABEL_RE.search(s)
+
+
 def event_type(name: str) -> str:
   """告警名称 → 事件类型短标签；未命中时取名称最后一段并去掉报警/告警后缀。"""
   text = (name or '').strip()

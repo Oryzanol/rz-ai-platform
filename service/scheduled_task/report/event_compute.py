@@ -32,7 +32,8 @@ try:
     _int_ticks, _LAG_SCORE_BANDS,
     _legend_below, _matrix_counts, _mix_composition, _mix_shift, _month_rates,
     _month_rhythm, _month_series, _mom_attribution, _mom_top,
-    _park_duration_extras, _park_level_extras, _parse_accept, _pct, _pct_text,
+    _park_duration_extras, _park_labeled, _park_level_extras, _parse_accept, _pct,
+    _pct_text,
     _peak_day_extras, _period_text, _prev_label, _quarter_series, _rate_score,
     _repeat_concentration,
     _repeat_problems, _scale_score, _severity_colors, _stacked_barh, _sunburst,
@@ -463,6 +464,8 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     df_prev: 上一期记录（同能力，用于环比；可为空 DataFrame）
     window: {'cur': (start, end), 'prev': (start, end)}，均为 ISO 日期串
   """
+  # 全国口径的 companyName 是法人主体全称 → 统一映射为园区短名（禁公司名进报告）
+  df_cur, df_prev = _park_labeled(df_cur), _park_labeled(df_prev)
   total = int(len(df_cur))
   prev_total = int(len(df_prev))
   cur_days = _day_str(df_cur['occurrenceTime']) if 'occurrenceTime' in df_cur else pd.Series([])
@@ -859,10 +862,27 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
       hv = df_cur[lv_num.isin([0, 1])]
     else:
       hv = df_cur.iloc[0:0]
-    hl_nos = ([str(x).strip() for x in hv['ticketNo'].tolist() if str(x).strip()]
-              if 'ticketNo' in hv.columns else [])
-    out['high_level_targets'] = list(dict.fromkeys(hl_nos))
-    out['high_level_n'] = len(out['high_level_targets'])
+    # 按**列表记录**计数（ticketId）：同编号多单各自算一单，不再按 ticketNo 去重
+    hl_nos, hl_ids = [], []
+    if 'ticketNo' in hv.columns:
+      nos_col = hv['ticketNo'].tolist()
+      ids_col = (hv['ticketId'].tolist() if 'ticketId' in hv.columns
+                 else [''] * len(nos_col))
+      for raw_no, raw_id in zip(nos_col, ids_col):
+        no = str(raw_no).strip() if pd.notna(raw_no) else ''
+        if pd.isna(raw_id):
+          tid = ''
+        elif isinstance(raw_id, float) and raw_id.is_integer():
+          tid = str(int(raw_id))
+        else:
+          tid = str(raw_id).strip()
+        if not no:
+          continue
+        hl_nos.append(no)
+        hl_ids.append(tid)
+    out['high_level_targets'] = hl_nos
+    out['high_level_ids'] = hl_ids
+    out['high_level_n'] = len(hl_nos)
     # 事件主题归类（专业 / 事件一级）+ 环比；周报不写该键
     out['event_topics'] = _event_topics(
       df_cur, df_prev, str((window or {}).get('scope') or ''))
@@ -882,7 +902,8 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   1. **不给图加数据标签**（数值标注、饼图 autopct、点标注）—— 所有数字走正文与表格。
      **年度事件报告是业务指定的例外**：关键柱合计、≥10% 堆叠段、单量趋势关键点、
      指标图极值与环形图例（均由 `enhance/labels` 开关控制，只在 `period == 'yearly'` 打开）；
-     旭日图 `10_event_topics_sunburst` 的**扇区标名**是 2026-12-22 用户指定例外（只写名称、不写数值）；
+     旭日图 `10_event_topics_sunburst` 的**中心空白写总单量与内环各专业数据 + 外环类别标名/数量/占比**是 2026-12-22 用户指定例外
+     （2026-12-23 扩展为带单量与占比，内环各专业数据改写在中心空白，底部颜色图例只列 6 个专业）；
      其它周期与其它工单类型的输出逐字不变。
   2. **克制用色**（照 DcOps 参考报告）：单序列图整张一个主色；只有"本期 vs 上一期"这类
      多序列对比才上第二/第三个颜色（绿/橙）；堆叠图按类别取色。
@@ -1139,7 +1160,7 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     _legend_below(ax)
     _emit(fig, '10_event_topics', plt, rz_save)
 
-  # 图 9a 事件专业与事件类别构成（旭日图：内环＝专业、外环＝全部类别，扇区标名）
+  # 图 9a 事件专业与事件类别构成（旭日图：内环＝专业、外环＝全部类别，中心空白写总单量/各专业数据，底部专业颜色图例，外环类别标名 + 数量/占比）
   g_order = list(EVENT_TOPIC_GROUPS)
   if any(int(g.get('count') or 0) for g in (et.get('groups') or [])
          if str(g.get('name') or '') == '未标注'):

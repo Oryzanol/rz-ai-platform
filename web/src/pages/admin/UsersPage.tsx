@@ -21,6 +21,7 @@ const ALL_PERMISSIONS: { key: string; label: string }[] = [
   { key: 'ai:video', label: '视频生成' },
   { key: 'ai:agent', label: 'AI Agent 对话' },
   { key: 'ai:analysis_report', label: '分析报告' },
+  { key: 'ai:analysis_report_download', label: '分析报告下载' },
   { key: 'ai:change_notice', label: '日常运维 · 变更统计' },
   { key: 'ai:incident_stats', label: '日常运维 · 事件统计' },
   { key: 'ai:change_forecast', label: '日常运维 · 变更预报' },

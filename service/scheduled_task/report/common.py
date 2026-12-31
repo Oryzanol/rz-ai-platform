@@ -11,6 +11,7 @@ compute 模块（`event_compute` / `breakdown_compute`）本进程 import 时靠
 
 import ast
 import math
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
@@ -21,6 +22,40 @@ CHART_MIN_ROWS = 3
 # 部门表最多印几行。**渲染、事实、解读三处必须同一切片** —— 否则模型会点名表里
 # 看不到的部门（2026-10-29：要点里出现 B1M4 分部，而表格只印前 12 行）。
 DEPT_TABLE_LIMIT = 12
+
+# 全国口径的 `companyName` 是法人主体全称，报告里一律换成园区短名（用户口径：
+# 「润泽科技发展有限公司用廊坊园区」）。唯一来源 —— compute 层映射、`_repeat_problems`
+# 的 `涉及园区`、详情回填与 `impact._park_name` 都从这取，不许再各自另写一份。
+PARK_BY_COMPANY = {
+  '润泽科技发展有限公司': '廊坊园区',
+  '广东润惠科技发展有限公司': '佛山园区',
+  '惠州润信科技发展有限公司': '惠州园区',
+  '浙江泽悦信息科技有限公司': '平湖园区',
+  '重庆润泽智惠大数据有限公司': '重庆园区',
+}
+
+
+def park_label_of(value) -> str:
+  """companyName / 园区值 → 园区短名：精确命中映射翻译，已是 `X园区` 或认不出的原样返回。"""
+  text = '' if value is None else str(value).strip()
+  if not text:
+    return ''
+  if text in PARK_BY_COMPANY:
+    return PARK_BY_COMPANY[text]
+  return text
+
+
+def _park_labeled(df: pd.DataFrame):
+  """把 `companyName` 列（法人主体全称）就地映射成园区短名，返回**新帧**（不改调用方）。
+
+  无该列（单园区取数）或空帧原样返回；原值为空/非字符串的不动（不把缺失变成空园区名）。
+  """
+  if df is None or 'companyName' not in getattr(df, 'columns', ()):
+    return df
+  out = df.copy()
+  out['companyName'] = out['companyName'].map(
+    lambda v: park_label_of(v) if isinstance(v, str) and v.strip() else v)
+  return out
 
 
 def _cur_label(period) -> str:
@@ -123,6 +158,33 @@ def _day_str(ms_series: pd.Series) -> pd.Series:
   """"毫秒时间戳 → 北京时间日期串。显式转时区，不依赖宿主机 TZ。"""
   return (pd.to_datetime(ms_series, unit='ms', utc=True)
           .dt.tz_convert('Asia/Shanghai').dt.strftime('%Y-%m-%d'))
+
+_REPORT_CST = timezone(timedelta(hours=8))
+
+
+def filter_window_rows(rows, stats) -> list:
+  """纯列表行按统计期（`stats['window']['cur']`）归属过滤：按 `scheduledStartTime` 的
+  北京时间日期落在 [起, 止] 内；缺窗口或时间缺失/非法时口径与 `change_compute._scope` 一致
+  （缺失/窗口外一律剔除）。供纯标准库分析模块（change_topics / change_risk / change_device）
+  与 `change_compute` 保持同一分母。"""
+  items = [r for r in (rows or []) if isinstance(r, dict)]
+  cur = ((stats or {}).get('window') or {}).get('cur') or []
+  if len(cur) < 2:
+    return items
+  start, end = str(cur[0])[:10], str(cur[1])[:10]
+  out = []
+  for r in items:
+    try:
+      ms = float(str(r.get('scheduledStartTime')).strip())
+    except (TypeError, ValueError):
+      continue
+    if ms != ms or ms <= 0:
+      continue
+    day = datetime.fromtimestamp(ms / 1000.0, tz=_REPORT_CST).strftime('%Y-%m-%d')
+    if start <= day <= end:
+      out.append(r)
+  return out
+
 
 def _window_trend(df_cur: pd.DataFrame, df_prev: pd.DataFrame,
                   column: str, window: dict) -> dict:
@@ -398,16 +460,29 @@ def _repeat_problems(df: pd.DataFrame, park_label: str = '') -> list[dict]:
   out = []
   for name, cnt in rows:
     sub = df[names == name]
-    parks = sorted({str(p) for p in sub.get('companyName', []) if isinstance(p, str)})
+    parks = sorted({park_label_of(p) for p in sub.get('companyName', [])
+                    if isinstance(p, str) and park_label_of(p)})
     if not parks and park_label:
-      parks = [str(park_label)]
+      parks = [park_label_of(park_label)]
     dcs = sorted({str(d) for d in sub.get('dc', []) if isinstance(d, str)})
-    # 代表单编号：取排最前的一行（供第 10 章服务端按 ticketNo 换 id 取详情）
-    no = ''
+    # 代表单：取排最前的一行（带上 ticketId，同编号多单时按记录精确取详情）
+    no, rep_id = '', ''
     if 'ticketNo' in sub.columns:
-      vals = sorted(str(v) for v in sub['ticketNo'].tolist()
-                    if isinstance(v, str) and v.strip())
-      no = vals[0] if vals else ''
+      nos_col = sub['ticketNo'].tolist()
+      ids_col = (sub['ticketId'].tolist() if 'ticketId' in sub.columns
+                 else [''] * len(nos_col))
+      cand = []
+      for raw_no, raw_id in zip(nos_col, ids_col):
+        if isinstance(raw_no, str) and raw_no.strip():
+          if isinstance(raw_id, float) and pd.isna(raw_id):
+            tid = ''
+          elif isinstance(raw_id, float) and raw_id.is_integer():
+            tid = str(int(raw_id))
+          else:
+            tid = str(raw_id or '').strip()
+          cand.append((raw_no.strip(), tid))
+      if cand:
+        no, rep_id = sorted(cand, key=lambda t: t[0])[0]
     # 同一问题在**单个机房**内的最大重复次数：区分「同一机房反复同一告警」（要治设备）
     # 与「多机房各一次」（要治共性），这是"重复问题"里唯一还没被算出来的维度
     top_dc, top_n = '', 0
@@ -415,7 +490,7 @@ def _repeat_problems(df: pd.DataFrame, park_label: str = '') -> list[dict]:
       dc_counts = sub['dc'].value_counts()
       top_dc, top_n = str(dc_counts.index[0]), int(dc_counts.iloc[0])
     out.append({'name': name, 'count': cnt, 'parks': parks, 'dcs': dcs, 'ticketNo': no,
-                '集中机房': top_dc, '集中机房单数': top_n})
+                'ticketId': rep_id, '集中机房': top_dc, '集中机房单数': top_n})
   return out
 
 
@@ -1065,21 +1140,31 @@ _SUNBURST_GROUP_COLORS = {
 }
 _SUNBURST_FALLBACK = ('#2d7fb9', '#2a9d6e', '#7b5ea7', '#CB2920', '#d98c2a',
                       '#8c6d4b', '#8a97a6')
-# 内环专业名放环内所需的扇区张开阈值（面积占比 / 角度）；小于者走外侧引导线
-_SUNBURST_INNER_FRAC = 0.06
-_SUNBURST_INNER_DEG = 14.0
 # 引导线标签的纵向最小间距与可用半高（数据坐标）
 _SUNBURST_LABEL_GAP = 0.135
 _SUNBURST_YMAX = 1.62
 
 
+def _sunburst_label(name: str, count, grand) -> str:
+  """旭日图外环类别标签：名称 + 单量 + 占比（占比分母为全部分类合计）。"""
+  return f'{name}  {int(float(count or 0))} 单（{_pct_text(_pct(float(count or 0), grand))}）'
+
+
+def _sunburst_row(name: str, count, grand) -> str:
+  """旭日图中心孔行文案：名称 + 单量 + 占比（紧凑单行）。"""
+  return f'{name} {int(float(count or 0))} 单 · {_pct_text(_pct(float(count or 0), grand))}'
+
+
 def _sunburst(ax, sectors: list) -> None:
-  """旭日图：内环＝专业、外环＝全部事件类别（**扇区标名、不写数值**）。
+  """旭日图：内环＝专业、外环＝全部事件类别。
 
   `sectors = [{'name': 专业, 'children': [{'name': 类别, 'value': n}]}]`。
-  外环用同色系由深到浅区分同类内的各个类别。内环大扇区把专业名写在环内；
-  小扇区（及外环全部类别）走左右两侧引导线，按 y 方向做最小间距避让防重叠。
-  例外自 2026-12-22 用户指定（该类图允许扇区写名称）。
+  外环用同色系由深到浅区分同类内的各个类别。**中心空白写总单量 +
+  内环各专业名称/单量/占比**（按单量降序逐行）；底部颜色图例只列 6 个专业
+  （不含「其他」「未标注」）；外环全部类别走左右两侧引导线标签（名称 + 数量 +
+  占比），按 y 方向做最小间距避让防重叠。
+  例外自 2026-12-22 用户指定（该类图允许图上写文字/数字），2026-12-23 改为中心空白
+  写总单量与内环各组数据并加底部专业颜色图例。
   """
   items = []
   for idx, sec in enumerate(sectors or []):
@@ -1094,7 +1179,7 @@ def _sunburst(ax, sectors: list) -> None:
   if not items:
     return
   grand = sum(it['total'] for it in items)
-  inn_wedges, _ = ax.pie(
+  ax.pie(
       [it['total'] for it in items], radius=0.98, startangle=90, counterclock=False,
       colors=[it['color'] for it in items],
       wedgeprops={'width': 0.40, 'edgecolor': 'white', 'linewidth': 1.0})
@@ -1106,7 +1191,8 @@ def _sunburst(ax, sectors: list) -> None:
       t = 0.10 if m == 1 else 0.10 + 0.48 * k / (m - 1)
       outer_vals.append(float(kid.get('value') or 0))
       outer_cols.append(_hex_lerp(it['color'], '#ffffff', t))
-      outer_meta.append((str(kid.get('name') or ''), it['name'], it['color']))
+      outer_meta.append((str(kid.get('name') or ''), it['name'], it['color'],
+                         float(kid.get('value') or 0)))
   out_wedges, _ = ax.pie(
       outer_vals, radius=1.48, startangle=90, counterclock=False, colors=outer_cols,
       wedgeprops={'width': 0.46, 'edgecolor': 'white', 'linewidth': 1.0})
@@ -1119,23 +1205,21 @@ def _sunburst(ax, sectors: list) -> None:
   def _mid(w):
     return math.radians((w.theta1 + w.theta2) / 2.0)
 
-  for it, w in zip(items, inn_wedges):
-    span = abs(w.theta2 - w.theta1)
-    frac = it['total'] / grand if grand else 0
+  # 中心空白（内环孔半径 0.58）：总单量 + 各专业（按单量降序逐行）
+  center = sorted(items, key=lambda it: -it['total'])
+  n = len(center)
+  row_fs = 7.6 if n <= 7 else 7.0
+  row_step = 0.095 if n <= 7 else 0.085
+  ax.text(0, 0.38, f'共 {int(grand)} 单', ha='center', va='center',
+          fontsize=9.5, fontweight='bold', color='#134b70', zorder=6)
+  for i, it in enumerate(center):
+    ax.text(0, 0.19 - i * row_step,
+            _sunburst_row(it['name'], it['total'], grand), ha='center',
+            va='center', fontsize=row_fs,
+            color=_hex_lerp(it['color'], '#1f2937', 0.35), zorder=6)
+  for (text, _group, gcolor, val), w in zip(outer_meta, out_wedges):
     ang = _mid(w)
-    if span >= _SUNBURST_INNER_DEG or frac >= _SUNBURST_INNER_FRAC:
-      ax.text(0.78 * math.cos(ang), 0.78 * math.sin(ang), it['name'], ha='center',
-              va='center', fontsize=10 if span >= 40 else 8.5, fontweight='bold',
-              color='white', zorder=5)
-    elif not (len(it['children']) == 1
-              and str(it['children'][0].get('name') or '') == it['name']):
-      labels.append({'text': it['name'], 'angle': ang, 'r': 0.99,
-                     'side': 1 if math.cos(ang) >= 0 else -1,
-                     'color': _hex_lerp(it['color'], '#1f2937', 0.25),
-                     'weight': 'bold', 'size': 8.5})
-  for (text, _group, gcolor), w in zip(outer_meta, out_wedges):
-    ang = _mid(w)
-    labels.append({'text': text, 'angle': ang, 'r': 1.50,
+    labels.append({'text': _sunburst_label(text, val, grand), 'angle': ang, 'r': 1.50,
                    'side': 1 if math.cos(ang) >= 0 else -1,
                    'color': _hex_lerp(gcolor, '#1f2937', 0.35),
                    'weight': 'normal', 'size': 8})
@@ -1165,6 +1249,17 @@ def _sunburst(ax, sectors: list) -> None:
               fontweight=lb['weight'], zorder=6)
   ax.set_xlim(-1.6, 1.6)
   ax.set_ylim(-1.72, 1.72)
+  # 底部颜色图例：只列 6 个专业（不含「其他」「未标注」），顺序固定
+  from matplotlib.patches import Patch
+
+  by_name = {it['name']: it for it in items}
+  leg_names = [g for g in _SUNBURST_GROUP_COLORS
+               if g not in ('其他', '未标注') and g in by_name]
+  if leg_names:
+    _legend_below(ax, ncol=len(leg_names), y=-0.04,
+                  handles=[Patch(facecolor=by_name[g]['color'], edgecolor='none')
+                           for g in leg_names],
+                  labels=leg_names)
 
 
 def _matrix_counts(row_vals, col_vals, row_labels: list,
@@ -1178,6 +1273,455 @@ def _matrix_counts(row_vals, col_vals, row_labels: list,
     if i is not None and j is not None:
       matrix[i][j] += 1
   return matrix
+
+
+# ---------------------------------------------------------------------------
+# 堆叠玫瑰图（事件月/年度报告「事件归因与处置汇总分析」章专用）
+# 业务例外（2026-12-23 用户指定）：本图在环外带类别标签与半径刻度说明，
+# 其余报告图表仍遵守「图上不加任何文字/数字标签」的硬规则。
+# 几何冻结自预览脚本（/tmp/event_topics_3chart_preview.py）：
+# 笛卡尔坐标系手绘 Wedge，非 polar；径向幂次压缩 0.25；类内按桶线性堆叠。
+# 外圈标签第一行＝事件类别名、第二行＝该类别详情单量（占比）（桶名由扇区颜色 +
+# 中心图例表达）：类别名超过 _ROSE_WRAP 字折两行均衡摆放（7.5pt 粗体），数值同号 7.5pt
+# 深色 #1f2937（2026-12-25 用户要求与类别名同字号、2026-12-26 改与类别名同深色），
+# 同侧上下推挤防重叠；X 限值按两行最长行宽推算（约 1.33），
+# 圆图占图宽约 80%（原单行 8pt 标签把 X 限值顶到 1.46、圆只占约 68.5%）。
+# 类别多到标签块超出画布时按需加高画布（Y 限值随类别数自适应，宽度不变、圆不变小）。
+# ---------------------------------------------------------------------------
+
+_ROSE_UNIT_IN = 2.7
+_ROSE_Y_LIM = 1.08
+_ROSE_FS = 7.5
+_ROSE_VALUE_FS = 7.5
+_ROSE_VALUE_COLOR = '#1f2937'
+_ROSE_VALUE_GAP_IN = 0.135
+_ROSE_LS = 1.18
+_ROSE_WRAP = 5
+_ROSE_PAD = 0.03
+_ROSE_ELBOW_X = 1.01
+_ROSE_TEXT_X = 1.02
+_ROSE_X_LIM = round(
+  _ROSE_TEXT_X + max(_ROSE_WRAP * _ROSE_FS, 7 * _ROSE_VALUE_FS)
+  / 72.0 / _ROSE_UNIT_IN + 0.04, 2)
+
+
+def _rose_side(i: int, n: int) -> int:
+  """类别 i 的外圈标签放哪一侧：sin(θ)>0 右（+1）、<0 左（-1），上下顶点按 cos 判。"""
+  theta = 2 * math.pi * i / n
+  si = math.sin(theta)
+  if abs(si) > 1e-9:
+    return 1 if si > 0 else -1
+  return 1 if math.cos(theta) >= 0 else -1
+
+
+def _rose_value_text(total, grand) -> str:
+  """外圈标签第二行：单量 + 全角括号占比（如 '3276 单（42%）'）。"""
+  pct = 100.0 * total / grand if grand > 0 else 0.0
+  if pct <= 0:
+    pct_text = '0%'
+  elif pct < 0.1:
+    pct_text = '<0.1%'
+  elif pct < 10:
+    pct_text = f'{pct:.1f}'.rstrip('0').rstrip('.') + '%'
+  else:
+    pct_text = f'{pct:.0f}%'
+  return f'{int(round(total))} 单（{pct_text}）'
+
+
+def _rose_block_h(name: str) -> float:
+  """单个外圈标签块总高（数据单位）：类别名行 + 数值行 + 行间距。"""
+  lines = _rose_label_lines(name, _ROSE_WRAP)
+  name_h_in = len(lines) * _ROSE_FS * _ROSE_LS / 72.0
+  val_h_in = _ROSE_VALUE_FS * _ROSE_LS / 72.0
+  return (name_h_in + val_h_in + _ROSE_VALUE_GAP_IN) / _ROSE_UNIT_IN
+
+
+def _rose_ylim(rows) -> float:
+  """画布纵向限值：按每侧标签块总高算所需高度，类别少时仍为 _ROSE_Y_LIM。"""
+  names = list(rows or [])
+  n = len(names)
+  if not n:
+    return _ROSE_Y_LIM
+  need = _ROSE_Y_LIM
+  for side in (1, -1):
+    hs = [_rose_block_h(name) for i, name in enumerate(names)
+          if _rose_side(i, n) == side]
+    if not hs:
+      continue
+    span = sum(hs) + (len(hs) - 1) * _ROSE_PAD
+    need = max(need, (span + max(hs)) / 2 + 0.02)
+  return max(_ROSE_Y_LIM, math.ceil(need * 1000) / 1000)
+
+
+def _rose_figsize(rows) -> tuple:
+  """玫瑰图画布尺寸：宽恒定，高随 _rose_ylim(rows) 按需加高。"""
+  return (2 * _ROSE_X_LIM * _ROSE_UNIT_IN, 2 * _rose_ylim(rows) * _ROSE_UNIT_IN)
+
+
+def _rose_label_lines(name: str, width: int) -> list:
+  """类别名按 width 字上限均衡折行（9 字 → 5+4，6 字 → 3+3）。"""
+  text = str(name or '').strip()
+  if not text:
+    return ['']
+  n_lines = max(1, math.ceil(len(text) / width))
+  if n_lines == 1:
+    return [text]
+  base = math.ceil(len(text) / n_lines)
+  return [text[k * base:(k + 1) * base] for k in range(n_lines)
+          if text[k * base:(k + 1) * base]]
+
+
+def _rose_ticks(max_total: float, r_total) -> list:
+  """半径刻度候选（1/2/5×10^k）：取 ≤ max_total 的最大 3 个、径向间距 ≥0.075。"""
+  cands = []
+  base = 1.0
+  for _ in range(6):
+    for m in (1, 2, 5):
+      v = m * base
+      if 0 < v <= max_total:
+        cands.append(int(v) if v >= 1 else v)
+    base *= 10
+  cands = sorted(set(cands))
+  picked = []
+  for v in reversed(cands):
+    rv = r_total(v)
+    if not picked or (picked[-1][0] - rv) >= 0.075:
+      picked.append((rv, v))
+    if len(picked) == 3:
+      break
+  return sorted(v for _, v in picked)
+
+
+def _stacked_rose(ax, rows, cols, matrix, colors, denom=None) -> None:
+  """堆叠玫瑰图：行＝事件类别（顺序即传入顺序），列＝桶，类内由内向外按桶线性堆叠。
+
+  外圈标签第一行＝事件类别名（超过 _ROSE_WRAP 字折两行均衡摆放），第二行＝该类别
+  详情单量（占比）；`denom` 为占比分母（缺省＝展示行合计，传全量详情单数时
+  占比表示该类别占全量的份额）；扇区内不写数字，桶名由扇区颜色 + 中心图例表达。
+  左右两侧按 y 排序上下推挤（同 AntV G2 overlapDodgeY 思路）防重叠；中心空白放颜色
+  图例；半径刻度写在相邻顶点最低的缝隙里；类别过多时画布按需加高（见 _rose_ylim）。
+  """
+  n = len(rows)
+  if not n or not cols or not matrix:
+    return
+  totals = [float(sum(r)) for r in matrix]
+  max_total = max(totals) if totals else 1.0
+  if max_total <= 0:
+    return
+  grand = float(denom) if denom else sum(totals)
+  r_outer = 1.0
+  r_hole = 0.38
+  _RADIAL_POW = 0.25
+
+  def _r_total(v: float) -> float:
+    return r_hole + (r_outer - r_hole) * (max(v, 0.0) / max_total) ** _RADIAL_POW
+
+  from matplotlib.patches import Patch, Wedge
+
+  theta = [2 * math.pi * i / n for i in range(n)]
+  HALF_W = math.pi / n * 0.58
+  aw = math.degrees(HALF_W)
+
+  ylim = _rose_ylim(rows)
+  ax.set_aspect('equal')
+  ax.axis('off')
+  ax.set_xlim(-_ROSE_X_LIM, _ROSE_X_LIM)
+  ax.set_ylim(-ylim, ylim)
+
+  # 扇区：圆环内从 r_hole 起按类内线性堆叠
+  cat_extent = [_r_total(t) - r_hole for t in totals]
+  cum = [0.0] * n
+  for j in range(len(cols)):
+    for i in range(n):
+      v = float(matrix[i][j])
+      tot = totals[i]
+      if v <= 0 or tot <= 0:
+        continue
+      ext = cat_extent[i]
+      r_lo = r_hole + ext * cum[i] / tot
+      r_hi = r_hole + ext * (cum[i] + v) / tot
+      a_mid = 90 - math.degrees(theta[i])
+      ax.add_patch(Wedge((0, 0), r_hi, a_mid - aw, a_mid + aw, width=r_hi - r_lo,
+                         facecolor=colors[j], edgecolor='white', linewidth=0.6))
+    cum = [c + float(matrix[i][j]) for i, c in enumerate(cum)]
+
+  # 半径刻度说明（无线条）：放在相邻扇区顶点最低的缝隙里
+  r_tips = [_r_total(t) for t in totals]
+  ticks = _rose_ticks(max_total, _r_total)
+  gap_i = min(range(n), key=lambda k: max(r_tips[k], r_tips[(k + 1) % n]))
+  gap_theta = theta[gap_i] + math.pi / n
+  for v in ticks:
+    rv = _r_total(v)
+    ax.text(rv * math.sin(gap_theta), rv * math.cos(gap_theta), f'{v} 单',
+            fontsize=6.0, color='#1f2937', ha='center', va='center', zorder=7,
+            bbox=dict(facecolor='white', edgecolor='none', alpha=0.85, pad=0.6))
+
+  # 中心空白：颜色图例（桶名）
+  handles = [Patch(facecolor=colors[j], edgecolor='none') for j in range(len(cols))]
+  ax.legend(handles, cols, loc='center', bbox_to_anchor=(0.5, 0.5),
+            ncol=1, frameon=False, fontsize=6.0, handlelength=0.72,
+            handleheight=0.72, labelspacing=0.22, handletextpad=0.4,
+            borderpad=0.0, columnspacing=0.7)
+
+  # 外圈标签：旭日图式短引导线 + 左右两侧避让（长类别名折两行减少横向占位）
+  TITLE_FS = _ROSE_FS
+  TITLE_LS = _ROSE_LS
+  VALUE_FS = _ROSE_VALUE_FS
+  VALUE_COLOR = _ROSE_VALUE_COLOR
+  PAD = _ROSE_PAD
+  ELBOW_X = _ROSE_ELBOW_X
+  TEXT_X = _ROSE_TEXT_X
+
+  blocks = []
+  for i, name in enumerate(rows):
+    y0 = r_tips[i] * math.cos(theta[i])
+    side = _rose_side(i, n)
+    lines = _rose_label_lines(name, _ROSE_WRAP)
+    name_h = len(lines) * TITLE_FS * TITLE_LS / 72.0 / _ROSE_UNIT_IN
+    val_h = VALUE_FS * TITLE_LS / 72.0 / _ROSE_UNIT_IN
+    blocks.append({'i': i, 'side': side, 'y0': y0,
+                   'h': _rose_block_h(name),
+                   'name_h': name_h, 'val_h': val_h,
+                   'title': '\n'.join(lines),
+                   'value': _rose_value_text(totals[i], grand)})
+
+  # 防重叠（G2 overlapDodgeY 思路）：每侧按锚点 y 排序后逐块上推，顶边溢出反向回推、底边回流
+  target_y = {}
+  for side in (1, -1):
+    bl = [b for b in blocks if b['side'] == side]
+    if not bl:
+      continue
+    bl.sort(key=lambda b: (b['y0'], b['i']))
+    ys = []
+    for k, b in enumerate(bl):
+      if k == 0:
+        y = b['y0']
+      else:
+        need = (bl[k - 1]['h'] + b['h']) / 2 + PAD
+        y = max(b['y0'], ys[-1] + need)
+      ys.append(y)
+    top_lim = ylim - bl[-1]['h'] / 2 - 0.02
+    if ys[-1] > top_lim:
+      ys[-1] = top_lim
+      for k in range(len(ys) - 2, -1, -1):
+        need = (bl[k]['h'] + bl[k + 1]['h']) / 2 + PAD
+        ys[k] = min(ys[k], ys[k + 1] - need)
+    bot_lim = -ylim + bl[0]['h'] / 2 + 0.02
+    if ys[0] < bot_lim:
+      ys[0] = bot_lim
+      for k in range(1, len(ys)):
+        need = (bl[k]['h'] + bl[k - 1]['h']) / 2 + PAD
+        ys[k] = max(ys[k], ys[k - 1] + need)
+    for b, y in zip(bl, ys):
+      target_y[b['i']] = y
+
+  for b in blocks:
+    i = b['i']
+    side = b['side']
+    y = target_y[i]
+    x0 = r_tips[i] * math.sin(theta[i])
+    y0 = r_tips[i] * math.cos(theta[i])
+    ax.plot([x0, side * ELBOW_X, side * TEXT_X], [y0, y, y],
+            color='#9fb0c2', linewidth=0.9, zorder=1, solid_joinstyle='round')
+    pad = PAD / 2
+    y_name = y + b['h'] / 2 - pad - b['name_h'] / 2
+    y_val = y - b['h'] / 2 + pad + b['val_h'] / 2
+    ax.text(side * TEXT_X, y_name, b['title'],
+            ha='left' if side > 0 else 'right', va='center',
+            fontsize=TITLE_FS, color='#1f2937', fontweight='bold',
+            linespacing=TITLE_LS, clip_on=False, zorder=10)
+    ax.text(side * TEXT_X, y_val, b['value'],
+            ha='left' if side > 0 else 'right', va='center',
+            fontsize=VALUE_FS, color=VALUE_COLOR,
+            clip_on=False, zorder=10)
+
+  ax.figure.subplots_adjust(left=0.005, right=0.995, top=0.995, bottom=0.005)
+
+
+# ---------------------------------------------------------------------------
+# 设备类型 × 桶 热力图（年度故障报告「故障归因与处置汇总分析」原因/结果图专用）
+# 深蓝 5 段顺序色 + PowerNorm(gamma=0.45) 非线性归一；单元格写整数单量、
+# 浅格深字 / 深格白字；1px 白色缝分隔网格；x 标签右转、y 标签水平；去四边 spine。
+# ---------------------------------------------------------------------------
+
+_TOPIC_HEAT_BAND = ('#e3eef7', '#b4d1e8', '#78abcf', '#3b7cb4', '#134b70')
+
+
+def _topic_heatmap_figsize(n_rows) -> tuple:
+  return (9.2, max(4.8, min(6.0, 0.30 * (n_rows or 0) + 2.0)))
+
+
+def _topic_heatmap(ax, rows, cols, matrix, unit='单'):
+  from matplotlib.colors import LinearSegmentedColormap, PowerNorm
+  n, m = len(rows or []), len(cols or [])
+  if not n or not m or not matrix:
+    return None
+  peak = max((max(row) for row in matrix if row), default=0) or 0
+  cmap = LinearSegmentedColormap.from_list('rz_topic_heat', list(_TOPIC_HEAT_BAND))
+  norm = PowerNorm(gamma=0.45, vmin=0, vmax=peak if peak > 0 else 1)
+  im = ax.imshow(matrix, cmap=cmap, norm=norm, aspect='auto')
+  ax.set_xticks(range(m))
+  ax.set_xticklabels([str(c) for c in cols], rotation=30, ha='right')
+  ax.set_yticks(range(n))
+  ax.set_yticklabels([str(r) for r in rows])
+  ax.tick_params(axis='y', length=0)
+  for sp in ax.spines.values():
+    sp.set_visible(False)
+  # 1px 白色缝：在主刻度之间插次刻度并开次网格线
+  ax.set_xticks([i - 0.5 for i in range(m + 1)], minor=True)
+  ax.set_yticks([i - 0.5 for i in range(n + 1)], minor=True)
+  ax.grid(which='minor', color='white', linewidth=1.5)
+  ax.grid(which='major', visible=False)
+  ax.tick_params(which='minor', length=0)
+  for i, row in enumerate(matrix):
+    for j, v in enumerate(row):
+      frac = (float(v) / peak) ** 0.45 if peak > 0 else 0.0
+      if not v:
+        color, weight = '#9db3c8', 'normal'
+      elif frac >= 0.6:
+        color, weight = 'white', 'bold'
+      else:
+        color, weight = '#134b70', 'normal'
+      ax.text(j, i, f'{int(v)}', ha='center', va='center',
+              fontsize=9, color=color, fontweight=weight)
+  ax.figure.colorbar(im, ax=ax, label=f'{unit}量', fraction=0.03, pad=0.02)
+  return im
+
+
+# ---------------------------------------------------------------------------
+# 嵌套矩形树图（事件月/年度报告「各园区事件类别构成」图专用，squarified treemap）
+# 纯标准库布局（面积 ∝ 单数）+ 惰性 matplotlib；外层园区、内层事件类别，
+# 园区块标「园区名  N 单（占比）」、大类别格标「类别名\nN 单（占比）」。
+# ---------------------------------------------------------------------------
+
+_TREEMAP_W = 8.0
+_TREEMAP_H = 4.5
+_TREEMAP_FIGSIZE = (8.2, 5.5)
+
+
+def _treemap_worst(row_areas, length: float) -> float:
+  s = sum(row_areas)
+  if s <= 0 or length <= 0:
+    return float('inf')
+  rmax, rmin = max(row_areas), min(row_areas)
+  l2, s2 = length * length, s * s
+  return max((l2 * rmax) / s2, s2 / (l2 * rmin))
+
+
+def _treemap_layout_row(row, rx, ry, rw, rh):
+  total = sum(v for _, v in row)
+  placed = []
+  if rw >= rh:
+    strip_w = total / rh if rh > 0 else 0.0
+    yy = ry + rh
+    for k, v in row:
+      hh = v / strip_w if strip_w > 0 else 0.0
+      yy -= hh
+      placed.append((k, rx, yy, strip_w, hh))
+    return placed, [rx + strip_w, ry, rw - strip_w, rh]
+  strip_h = total / rw if rw > 0 else 0.0
+  xx = rx
+  for k, v in row:
+    ww = v / strip_h if strip_h > 0 else 0.0
+    placed.append((k, xx, ry + rh - strip_h, ww, strip_h))
+    xx += ww
+  return placed, [rx, ry, rw, rh - strip_h]
+
+
+def _squarify(items, x, y, w, h):
+  """items: [(key, value>0)] → [(key, x, y, w, h)]，面积 ∝ value（≤0 的项跳过、不计入总面积）。"""
+  valid = [(k, float(v)) for k, v in items if v and v > 0]
+  total = sum(v for _, v in valid)
+  if total <= 0 or w <= 0 or h <= 0:
+    return []
+  scale = (w * h) / total
+  areas = [(k, v * scale) for k, v in valid]
+  out = []
+  rx, ry, rw, rh = float(x), float(y), float(w), float(h)
+  i, row = 0, []
+  while i < len(areas):
+    if rw <= 1e-9 or rh <= 1e-9:
+      break
+    length = min(rw, rh)
+    if not row:
+      row = [areas[i]]
+      i += 1
+      continue
+    cand = row + [areas[i]]
+    if _treemap_worst([a for _, a in cand], length) <= _treemap_worst(
+        [a for _, a in row], length):
+      row = cand
+      i += 1
+      continue
+    placed, (rx, ry, rw, rh) = _treemap_layout_row(row, rx, ry, rw, rh)
+    out.extend(placed)
+    row = []
+  if row:
+    placed, (rx, ry, rw, rh) = _treemap_layout_row(row, rx, ry, rw, rh)
+    out.extend(placed)
+  return out
+
+
+def _text_w_in(name: str, fs: float) -> float:
+  return sum(fs if ord(ch) >= 0x2E80 else 0.55 * fs for ch in name) / 72.0
+
+
+def _park_treemap(fig, ax, rows, cols, matrix, colors, ncol_max=5) -> None:
+  """各园区事件类别构成：外层园区块（标题带单量与占比）、内层类别格（放得下才标）。"""
+  from matplotlib.patches import Patch, Rectangle
+
+  park_totals = [(rows[i], sum(matrix[i])) for i in range(len(rows))]
+  park_totals = [it for it in park_totals if it[1] > 0]
+  if not park_totals or not cols:
+    return
+  all_total = sum(v for _, v in park_totals)
+  park_totals.sort(key=lambda kv: -kv[1])
+  ax.set_xlim(0, _TREEMAP_W)
+  ax.set_ylim(0, _TREEMAP_H)
+  ax.axis('off')
+  park_rects = _squarify(park_totals, 0.0, 0.0, _TREEMAP_W, _TREEMAP_H)
+
+  row_idx = {nm: i for i, nm in enumerate(rows)}
+  col_idx = {nm: j for j, nm in enumerate(cols)}
+  title_h = 0.30
+
+  for pname, px, py, pw, ph in park_rects:
+    i = row_idx[pname]
+    p_n = sum(matrix[i])
+    p_pct = (p_n / all_total * 100.0) if all_total > 0 else 0.0
+    ax.add_patch(Rectangle((px, py), pw, ph, facecolor='none',
+                           edgecolor='#ffffff', linewidth=1.6, zorder=3))
+    ax.text(px + 0.06, py + ph - title_h / 2, f'{pname}  {p_n} 单（{p_pct:.1f}%）',
+            ha='left', va='center', fontsize=8.0, fontweight='bold',
+            color='#1f2937', zorder=6)
+    inner_x, inner_y = px + 0.01, py + 0.01
+    inner_w, inner_h = pw - 0.02, ph - title_h - 0.02
+    if inner_w <= 0 or inner_h <= 0:
+      continue
+    items = [(cols[j], matrix[i][j]) for j in range(len(cols)) if matrix[i][j] > 0]
+    items.sort(key=lambda kv: -kv[1])
+    rects = _squarify(items, inner_x, inner_y, inner_w, inner_h)
+    for cname, cx, cy, cw, ch in rects:
+      j = col_idx[cname]
+      ax.add_patch(Rectangle((cx, cy), cw, ch, facecolor=colors[j],
+                             edgecolor='white', linewidth=0.8, zorder=2))
+      c_n = matrix[i][j]
+      c_share = (c_n / p_n * 100.0) if p_n > 0 else 0.0
+      fs = 6.5
+      label = f'{cname}\n{c_n} 单（{c_share:.1f}%）'
+      tw = max(_text_w_in(cname, fs),
+               sum(fs if ord(ch) >= 0x2E80 else 0.55 * fs for ch in f'{c_n} 单（{c_share:.1f}%）')
+               / 72.0)
+      th = fs * 2.5 / 72.0
+      if cw >= tw + 0.08 and ch >= th + 0.07:
+        ax.text(cx + cw / 2, cy + ch / 2, label, ha='center', va='center',
+                fontsize=fs, color='white', zorder=5, linespacing=1.2)
+
+  handles = [Patch(facecolor=colors[j], edgecolor='none') for j in range(len(cols))]
+  fig.legend(handles, cols, loc='lower center', ncol=min(len(cols), ncol_max), frameon=False,
+             fontsize=7.5, bbox_to_anchor=(0.5, 0.012),
+             handlelength=0.85, handleheight=0.85, columnspacing=1.1,
+             handletextpad=0.4, labelspacing=0.28)
 
 
 # ---------------------------------------------------------------------------

@@ -470,7 +470,7 @@ class DcimRepository:
 
   def _space_filters(
     self, cluster: str | None, *, keyword: str | None = None, idc: str | None = None,
-    parent_guid: str | None = None, top_only: bool = False,
+    parent_guid: str | None = None, top_only: bool = False, space_type: str | None = None,
   ) -> tuple[str, list]:
     conds, args = self._cluster_clause('cluster', cluster)
     conds.append('NOT is_deleted')
@@ -481,6 +481,9 @@ class DcimRepository:
     if idc:
       conds.append('idc = %s')
       args.append(idc)
+    if space_type:
+      conds.append('space_type = %s')
+      args.append(space_type)
     if parent_guid:
       conds.append('parent_guid = %s')
       args.append(parent_guid)
@@ -492,14 +495,15 @@ class DcimRepository:
   def find_spaces(
     self, cluster: str, *, keyword: str | None = None, idc: str | None = None,
     parent_guid: str | None = None, top_only: bool = False,
-    limit: int = 200, offset: int = 0,
+    space_type: str | None = None, limit: int = 200, offset: int = 0,
   ) -> list[dict]:
-    """列空间（按名称关键词 / idc / 父节点筛）。名称/路径都是模糊匹配。
+    """列空间（按名称关键词 / idc / 父节点 / 类别筛）。名称/路径都是模糊匹配。
 
     `top_only`：只看**顶层空间**（parent_guid 为空）—— 不给关键词时的默认视角。
     """
     where, args = self._space_filters(
       cluster, keyword=keyword, idc=idc, parent_guid=parent_guid, top_only=top_only,
+      space_type=space_type,
     )
     with self.conn.cursor() as cur:
       cur.execute(
@@ -513,9 +517,11 @@ class DcimRepository:
   def count_spaces(
     self, cluster: str, *, keyword: str | None = None, idc: str | None = None,
     parent_guid: str | None = None, top_only: bool = False,
+    space_type: str | None = None,
   ) -> int:
     where, args = self._space_filters(
       cluster, keyword=keyword, idc=idc, parent_guid=parent_guid, top_only=top_only,
+      space_type=space_type,
     )
     return self._scalar(f'SELECT count(*) AS n FROM dcim_spaces WHERE {where}', args)
 

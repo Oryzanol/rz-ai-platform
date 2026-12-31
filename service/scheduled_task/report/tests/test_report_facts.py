@@ -7,7 +7,7 @@
 1. **对齐矩阵不能直接喂模型**：`惠州A3分部 = [0,4,10,0]` 与名字相近的 `A3分部 = [1,5,10,1]`
    放在同一份数据里 —— 真实报告就是在这里读出「惠州A3分部 4 级密集」（实为 0）。
    事实化后**每一格坐标写全**，且零格由「其余 N 个组合为 0 单」兜底，模型无从猜。
-2. **帕累托的 `cum_pct` 是平行数组**：折进同一条后，累计占比不可能挂到别的设备类型上。
+2. **设备类型 Top10 的本期/上期对比折进同一条**：`delta_count` 由平台算好、与设备类型绑死，模型不做减法。
 3. **依据校验**：缺依据、引用了不存在编号的句子**整条丢弃**；合规的保留并**拍平成 str**。
 4. **确定性**：同一份输入跑两次，结果必须逐字节一致。
 """
@@ -19,7 +19,8 @@ from service.scheduled_task.report.common import (
 from service.scheduled_task.report.facts import _dept_facts, build_facts
 from service.scheduled_task.report.narrate import _validate_section
 from service.scheduled_task.report.spec import (
-  BREAKDOWN_SPEC, EVENT_MONTHLY_SPEC, EVENT_SPEC, EVENT_YEARLY_SPEC,
+  BREAKDOWN_MONTHLY_SPEC, BREAKDOWN_SPEC, BREAKDOWN_YEARLY_SPEC,
+  EVENT_MONTHLY_SPEC, EVENT_SPEC, EVENT_YEARLY_SPEC,
   QUESTION_SPEC, THRESHOLD_SPEC)
 
 
@@ -31,11 +32,10 @@ _DC_LEVEL = {
 }
 
 _EQUIPMENT = {
-  'rows': [{'name': '冷水机组', 'count': 3, 'pct': 27.3},
-           {'name': 'UPS蓄电池', 'count': 2, 'pct': 18.2}],
-  'pareto': [{'name': '冷水机组', 'count': 3, 'pct': 27.3},
-             {'name': 'UPS蓄电池', 'count': 2, 'pct': 18.2}],
-  'cum_pct': [27.3, 45.5],
+  'rows': [{'name': '冷水机组', 'count': 3, 'pct': 37.5, 'prev': 2, 'prev_pct': 28.6,
+            'delta_count': 1, 'delta_pp': 8.9},
+           {'name': 'UPS蓄电池', 'count': 2, 'pct': 25.0, 'prev': None, 'prev_pct': None,
+            'delta_count': None, 'delta_pp': None}],
   'classes': 4,
 }
 
@@ -70,12 +70,14 @@ def test_similar_names_never_mix():
   assert four == ['A3分部 4级 1 单'], four
 
 
-def test_pareto_folds_cum_pct():
-  """帕累托：`cum_pct` 折进同一条 → 累计占比与设备类型绑死，不可能挂错行。"""
+def test_equipment_facts():
+  """设备类型：Top10 本期/上期同句（变化量平台算好）+ 总数句。"""
   got = _facts({'equipment': _EQUIPMENT}, 'equipment_specialty')
-  assert '冷水机组 3 单（占 27.3%，累计 27.3%）' in got, got
-  assert 'UPS蓄电池 2 单（占 18.2%，累计 45.5%）' in got, got
+  assert '设备类型故障 Top10（按本期单量降序）' in got, got
+  assert '冷水机组：本期 3 单（占 37.5%），上期 2 单，较上期增加 1 单' in got, got
+  assert 'UPS蓄电池：本期 2 单（占 25.0%）' in got, got
   assert '共 4 类设备，上图仅列出故障最多的 2 类' in got, got
+  assert _facts({'equipment': {}}, 'equipment_specialty') == []
 
 
 def test_facts_limited_to_declared_charts():
@@ -685,6 +687,18 @@ def test_year_repeat_facts_and_weekly_unchanged():
   assert 'N10' not in mtext and 'N11' not in mtext, mtext
   assert 'Top10 重复类目' not in mtext, mtext   # top10_share 缺失 → 不出该句
 
+  # 年度故障：长期反复只给类别计数（不列名称/时段、不出「表仅展示前 10 类」），
+  # 逐类次数/时段/处置统一见「重复故障集中分析」；重复集中度照常出
+  btext = _assert_numbered(build_facts(stats, BREAKDOWN_YEARLY_SPEC, 'repeat'))
+  assert '长期反复（跨月 ≥3 个月且全年 ≥3 次）共 2 类' in btext, btext
+  assert '见重复故障集中分析' in btext, btext
+  assert 'X：全年 12 次' not in btext and 'Y：全年 4 次' not in btext, btext
+  assert '表仅展示前 10 类' not in btext, btext
+  assert '重复集中度：全年重复簇 2 类、涉及 16 单（占全年 87.5%）；' in btext, btext
+  bmany = _assert_numbered(build_facts(mstats, BREAKDOWN_YEARLY_SPEC, 'repeat'))
+  assert '共 12 类' in bmany and '其余 2 类长期反复未列出' not in bmany, bmany
+  assert 'N0' not in bmany, bmany
+
   # 周报 stats 没有 year_repeat → repeat 角色零事实（输出逐字不变）
   weekly = {'window': {'period': 'weekly'},
             'repeat': [{'name': 'X', 'count': 3}]}
@@ -714,34 +728,43 @@ def test_event_topic_facts_groups_types_and_details():
   }}
   details = {'event_topics': {
     'available': True, 'n_details': 90, 'failed_n': 2,
-    'cause': {'items': [{'name': '环境/温湿度', 'count': 40, 'share': 50.0}],
+    'cause': {'items': [{'name': '环境因素', 'count': 40, 'share': 50.0}],
               '总数': 90, '未标注': 4, '可归类': 80, '未归类': 6,
               '未归类占比': 7.0, '未归类样例': [{'text': '不明原因', 'count': 2}]},
-    'result': {'items': [{'name': '已恢复/解除', 'count': 60, 'share': 75.0}],
+    'result': {'items': [{'name': '无需处置', 'count': 60, 'share': 75.0}],
                '总数': 90, '未标注': 2, '可归类': 78, '未归类': 10,
                '未归类占比': 11.4, '未归类样例': []},
+    'rose': {
+      'n': 90,
+      'rows': ['冷通道温湿度传感器', '蓄电池'],
+      'cause': {'cols': ['环境因素', '设备本体故障'],
+                'matrix': [[45, 15], [0, 0]]},
+      'result': {'cols': ['无需处置', '更换备件'],
+                 'matrix': [[50, 10], [0, 0]]},
+    },
     'scope_top': {'items': [{'name': 'A1机房', 'count': 20, 'share': 40.0}],
                   'n_with_scope': 50, 'n_tokens': 50},
     'desc': {'filled': 85, 'total': 90, 'fill_pct': 94.4, 'avg_len': 32.5},
     'topic_text': [{
       'name': '冷通道温湿度传感器', 'group': '温湿度', 'n': 30, 'total_count': 35,
-      'causes': [{'name': '环境/温湿度', 'count': 25, 'share': 83.3}],
-      'results': [{'name': '已恢复/解除', 'count': 20, 'share': 66.7}],
+      'causes': [{'name': '环境因素', 'count': 25, 'share': 83.3}],
+      'results': [{'name': '无需处置', 'count': 20, 'share': 66.7}],
       'causes_rest': 2, 'results_rest': 1,
       'cause_unclassified': 3, 'cause_unclassified_pct': 10.0,
       'result_unclassified': 4, 'result_unclassified_pct': 13.3,
       'high_level': {'n': 2, 'pct': 6.7},
       'parks': [{'name': '廊坊园区', 'count': 18, 'share': 60.0}],
-      'advice': ['主因「环境/温湿度」占 83.3%，建议核查空调与温湿度阈值联动'],
+      'advice': ['主因「环境因素」占 83.3%，建议核查空调与温湿度阈值联动'],
       'case': {'编号': 'T-1', '事件名称': '冷通道温度过高', '级别': '2级',
                '园区': '廊坊园区', '原因摘要': '环境温度过高', '结果摘要': '已恢复'},
     }],
     'parks': [{
       'name': '廊坊园区', 'n': 50, 'share': 55.6,
       'type_mix': {'items': [{'name': '冷通道温湿度传感器', 'count': 25, 'share': 50.0}],
-                   'rest_n': 25},
-      'causes': [{'name': '环境/温湿度', 'count': 30, 'share': 60.0}],
-      'results': [{'name': '已恢复/解除', 'count': 25, 'share': 50.0}],
+                   'rest_n': 25,
+                   'all': [{'name': '冷通道温湿度传感器', 'count': 25, 'share': 50.0}]},
+      'causes': [{'name': '环境因素', 'count': 30, 'share': 60.0}],
+      'results': [{'name': '无需处置', 'count': 25, 'share': 50.0}],
       'high_level': {'n': 5, 'pct': 10.0},
       'cause_unclassified_pct': 8.0, 'result_unclassified_pct': 0.0,
       'top_diff': {'name': '冷通道温湿度传感器', 'pp': 12.5},
@@ -777,22 +800,28 @@ def test_event_topic_facts_groups_types_and_details():
   assert '事件类别 × 级别（Top10）：' in text, text
   assert '事件类别「蓄电池」（供配电）级别分布：2级 20、3级 10' in text, text
   assert '事件详情有效样本 90 条（另取数失败 2 条）' in text, text
+  assert ('原因分类（全量事件详情 90 条，桶合计）：环境因素 45（占 75%）、'
+          '设备本体故障 15（占 25%）') in text, text
+  assert ('处理结果分类（全量事件详情 90 条，桶合计）：无需处置 50（占 83.3%）、'
+          '更换备件 10（占 16.7%）') in text, text
+  assert ('全部事件类别主因与主处理结果：'
+          '冷通道温湿度传感器：主因 环境因素（45/60），主结果 无需处置（50/60）') in text, text
   assert '按事件类别对比原因与处理结果（Top10 事件类别，占比分母为该类别详情单数）' in text, text
   assert ('事件类别「冷通道温湿度传感器」（温湿度，详情 30 条 / 全量 35 起）；'
-          '原因 Top5 环境/温湿度 25（占 83.3%）；结果 Top5 已恢复/解除 20（占 66.7%）；'
+          '原因 Top5 环境因素 25（占 83.3%）；结果 Top5 无需处置 20（占 66.7%）；'
           '原因未归类/未标注 3 条（占 10%）；结果未归类/未标注 4 条（占 13.3%）；'
           '典型案例 T-1「冷通道温度过高」（2级，廊坊园区），'
           '原因摘要：环境温度过高，结果摘要：已恢复') in text, text
   assert ('事件类别针对性建议（平台按本章数据确定性规则触发）：\n'
-          '事件类别「冷通道温湿度传感器」：主因「环境/温湿度」占 83.3%') in text, text
+          '事件类别「冷通道温湿度传感器」：主因「环境因素」占 83.3%') in text, text
   assert ('园区针对性分析（按详情行归属园区）：\n'
-          '园区「廊坊园区」详情 50 条（占 55.6%）；Top 类别 冷通道温湿度传感器 25（占 50%）；'
+          '园区「廊坊园区」详情 50 条（占 55.6%）；主要类别 冷通道温湿度传感器 25（占 50%）；'
           '0–1 级 5 条（占 10%）；原因未归类 8%；结果未归类 0%；'
           '高于整体最多的类别 冷通道温湿度传感器（高 12.5 个百分点）；'
           '建议：主导类别「冷通道温湿度传感器」占 50%') in text, text
   assert '整体分析：主类别 Top3 占比 80%；0–1 级 5 条（占 5.6%）' in text, text
   assert '整体建议：整体重心：优先治理温湿度类事件' in text, text
-  assert '归类规则维护建议：事件名称归「其他」4 条（占 4%），建议补充类别规则' in text, text
+  assert '填报改进建议：事件名称归「其他」4 条（占 4%），建议补充类别规则' in text, text
   assert '原因未归类高频样例：「原因不明」（2 次）' in text, text
   assert '处理结果未归类高频样例：「待观察」（1 次）' in text, text
 
@@ -806,6 +835,271 @@ def test_event_topic_facts_groups_types_and_details():
   # 无主题统计 → 零事实
   assert build_facts({'window': {'period': 'yearly'}}, EVENT_YEARLY_SPEC,
                      'event_topics', details) == []
+
+
+def test_breakdown_topic_facts_groups_types_and_details():
+  """故障归因与处置汇总分析章：专业 / 设备类型 / 按类型对比原因与结果 / 建议（年度措辞转换）。"""
+  groups = [
+    {'name': '供配电', 'count': 60, 'share': 60.0, 'prev_count': 50,
+     'delta_count': 10, 'delta_pp': 12.5,
+     'levels': {'2级': 40, '3级': 20}, 'parks': [['A园区', 30]],
+     'dcs': [['A1分部', 20]], 'top_types': [['冷水机组', 30]]},
+    {'name': '制冷', 'count': 35, 'share': 35.0, 'prev_count': None,
+     'delta_count': None, 'delta_pp': None,
+     'levels': {'3级': 35}, 'parks': [], 'dcs': [], 'top_types': []},
+  ]
+  types = [
+    {'name': '冷水机组', 'group': '制冷', 'count': 30, 'share': 30.0,
+     'prev_count': 25, 'delta_count': 5, 'delta_pp': 3.5,
+     'levels': {'2级': 20, '3级': 10}, 'top_names': [['M1-301', 12]]},
+  ]
+  stats = {'breakdown_topics': {
+    'total': 100, 'prev_total': 80, 'classified': 95, 'other_n': 0,
+    'unclassified': 1, 'cov_pct': 95.0, 'groups': groups, 'types': types,
+    'unclassified_top_names': [['（空设备类型）', 1]], 'other_top_names': [],
+  }}
+  details = {'breakdown_topics': {
+    'available': True, 'n_details': 90, 'failed_n': 2,
+    'rose': {
+      'n': 90,
+      'rows': ['冷水机组'],
+      'cause': {'cols': ['环境因素', '设备本体故障'],
+                'matrix': [[45, 15]]},
+      'result': {'cols': ['更换备件', '维修修复'],
+                 'matrix': [[50, 10]]},
+    },
+    'topic_text': [{
+      'name': '冷水机组', 'group': '制冷', 'n': 30, 'total_count': 35,
+      'causes': [{'name': '环境因素', 'count': 25, 'share': 83.3}],
+      'results': [{'name': '更换备件', 'count': 20, 'share': 66.7}],
+      'causes_rest': 2, 'results_rest': 1,
+      'cause_unclassified': 3, 'cause_unclassified_pct': 10.0,
+      'result_unclassified': 4, 'result_unclassified_pct': 13.3,
+      'high_level': {'n': 2, 'pct': 6.7},
+      'parks': [{'name': '廊坊园区', 'count': 18, 'share': 60.0}],
+      'advice': ['主因「环境因素」占 83.3%，建议核查制冷机组运行状态'],
+      'case': {'编号': 'T-1', '故障名称': '冷水机组高温报警', '级别': '2级',
+               '园区': '廊坊园区', '原因摘要': '冷却水温过高', '结果摘要': '已修复'},
+    }],
+    'parks': [{
+      'name': '廊坊园区', 'n': 50, 'share': 55.6,
+      'type_mix': {'items': [{'name': '冷水机组', 'count': 25, 'share': 50.0}],
+                   'rest_n': 25,
+                   'all': [{'name': '冷水机组', 'count': 25, 'share': 50.0}]},
+      'causes': [{'name': '环境因素', 'count': 30, 'share': 60.0}],
+      'results': [{'name': '更换备件', 'count': 25, 'share': 50.0}],
+      'high_level': {'n': 5, 'pct': 10.0},
+      'cause_unclassified_pct': 8.0, 'result_unclassified_pct': 0.0,
+      'top_diff': {'name': '冷水机组', 'pp': 12.5},
+      'advice': ['主导设备类型「冷水机组」占 50%，建议专项排查'],
+    }],
+    'overall': {
+      'analysis': ['主设备类型 Top3 占比 80%', '0–1 级 5 条（占 5.6%）'],
+      'advice': ['整体重心：优先治理冷水机组'],
+      'rule_advice': ['原因未归类 6 条（占 7%），建议补充关键词规则'],
+      'cause_unclassified_samples': [{'text': '原因不明', 'count': 2}],
+      'result_unclassified_samples': [{'text': '待观察', 'count': 1}],
+    },
+    'cause': {
+      '多原因单数': 10, '多原因占比': 11.1, '平均命中类数': 1.2,
+      '次因分布': [{'name': '环境因素', 'count': 8, 'share': 8.9},
+                   {'name': '设备本体故障', 'count': 4, 'share': 4.4}],
+      '多标签样例': [{'text': '温度过高导致模块损坏', 'count': 2,
+                      'hits': ['设备本体故障', '环境因素']}],
+    },
+  }}
+  text = _assert_numbered(build_facts(stats, BREAKDOWN_YEARLY_SPEC, 'breakdown_topics', details))
+  assert '故障分类归类（按专业 / 设备类型，全量 100 起）' in text, text
+  assert '覆盖 95 起（占 95%）' in text, text
+  assert '设备类型为空（未标注）1 起（（空设备类型） 1）' in text, text
+  assert '归「其他」' not in text, text
+  assert '增加 20 起（上一年度 80 起）' in text, text
+  mtext = _assert_numbered(build_facts(
+      stats, BREAKDOWN_MONTHLY_SPEC, 'breakdown_topics', details))
+  assert '本期' in mtext, mtext
+  assert '本年' in text and '本期' not in text, text
+  assert ('专业「供配电」：本年 60 起（占 60%），上一年度 50 起（增加 10 起），'
+          '占比变化 +12.5 个百分点；主要级别 2级 40、3级 20；主要园区 A园区 30；'
+          '主要部门 A1分部 20；Top 设备类型 冷水机组 30') in text, text
+  assert '专业「制冷」：本年 35 起（占 35%），无上一年度数据；主要级别 3级 35' in text, text
+  assert ('设备类型「冷水机组」（制冷）：本年 30 起（占 30%），上一年度 25 起（增加 5 起），'
+          '占比变化 +3.5 个百分点；级别分布 2级 20、3级 10；高发地点 M1-301 12'
+          ) in text, text
+  assert ('故障专业与设备类型构成（旭日图数据）：专业 供配电 60起（占 60%）、'
+          '制冷 35起（占 35%）') in text, text
+  assert '设备类型共 1 类：冷水机组（制冷）30起（占 30%）' in text, text
+  assert '设备类型 × 故障级别（Top10）：' in text, text
+  assert '设备类型「冷水机组」（制冷）级别分布：2级 20、3级 10' in text, text
+  assert '故障详情有效样本 90 条（另取数失败 2 条）' in text, text
+  assert ('原因分类（全量故障详情 90 条，桶合计）：环境因素 45（占 75%）、'
+          '设备本体故障 15（占 25%）') in text, text
+  assert ('处置结果分类（全量故障详情 90 条，桶合计）：更换备件 50（占 83.3%）、'
+          '维修修复 10（占 16.7%）') in text, text
+  assert ('全部设备类型主因与主处置结果：冷水机组：主因 环境因素（45/60），'
+          '主结果 更换备件（50/60）') in text, text
+  assert '按设备类型对比原因与处置结果（Top10 设备类型，占比分母为该类别详情单数）' in text, text
+  assert ('设备类型「冷水机组」（制冷，详情 30 条 / 全量 35 起）；'
+          '原因 Top5 环境因素 25（占 83.3%）；处置结果 Top5 更换备件 20（占 66.7%）；'
+          '原因未归类/未标注 3 条（占 10%）；处置结果未归类/未标注 4 条（占 13.3%）；'
+          '典型案例 T-1「冷水机组高温报警」（2级，廊坊园区），'
+          '原因摘要：冷却水温过高，结果摘要：已修复') in text, text
+  assert ('设备类型针对性建议（平台按本章数据确定性规则触发）：\n'
+          '设备类型「冷水机组」：主因「环境因素」占 83.3%，建议核查制冷机组运行状态'
+          ) in text, text
+  assert ('园区针对性分析（按详情行归属园区）：\n'
+          '园区「廊坊园区」详情 50 条（占 55.6%）；主要设备类型 冷水机组 25（占 50%）；'
+          '0–1 级 5 条（占 10%）；原因未归类 8%；处置结果未归类 0%；'
+          '高于整体最多的设备类型 冷水机组（高 12.5 个百分点）；'
+          '建议：主导设备类型「冷水机组」占 50%，建议专项排查') in text, text
+  assert '整体分析：主设备类型 Top3 占比 80%；0–1 级 5 条（占 5.6%）' in text, text
+  assert '整体建议：整体重心：优先治理冷水机组' in text, text
+  assert '填报改进建议：原因未归类 6 条（占 7%），建议补充关键词规则' in text, text
+  assert '原因未归类高频样例：「原因不明」（2 次）' in text, text
+  assert '处置结果未归类高频样例：「待观察」（1 次）' in text, text
+  # 多标签（主因取首命中、次因取其余命中桶）事实句
+  assert ('原因多标签归类：多原因（同一文本命中 ≥2 个原因桶）10 条（占 11.1%），'
+          '平均每条命中 1.2 类；次因分布（占全量有效详情，一单可命中多个次因）：'
+          '环境因素 8（占 8.9%）、设备本体故障 4（占 4.4%）') in text, text
+
+  # 无上一年度（prev_total=0，不是 None）：首句写「无上一年度数据」，不写「上一年度 0 起」
+  no_prev = {'breakdown_topics': {
+    'total': 100, 'prev_total': 0, 'classified': 100, 'unclassified': 0,
+    'cov_pct': 100.0, 'groups': [{'name': '供配电', 'count': 100, 'share': 100.0,
+                                  'prev_count': None, 'levels': {}, 'parks': [],
+                                  'dcs': [], 'top_types': []}],
+    'types': [],
+  }}
+  npt = _assert_numbered(build_facts(
+      no_prev, BREAKDOWN_YEARLY_SPEC, 'breakdown_topics', details))
+  assert '；无上一年度数据' in npt and '上一年度 0 起' not in npt, npt
+
+  # 详情不可用：只出一句说明，仍保留分类事实
+  un = _assert_numbered(build_facts(
+      stats, BREAKDOWN_YEARLY_SPEC, 'breakdown_topics',
+      {'breakdown_topics': {'available': False, 'failed_n': 3}}))
+  assert ('本年故障详情不可用，按设备类型的原因/处置结果对比与针对性分析不可用'
+          '（取数失败 3 条）') in un, un
+  assert '原因分类（' not in un and '处置结果分类（' not in un, un
+  assert '原因多标签归类：' not in un, un
+  # 无分类统计 → 零事实
+  assert build_facts({'window': {'period': 'yearly'}}, BREAKDOWN_YEARLY_SPEC,
+                     'breakdown_topics', details) == []
+
+
+def test_recurrence_facts_clusters_and_degradation():
+  """重复故障集中分析事实：簇 Top 的次数/跨度/主因/处置/优先级 + 台账缺口，缺键/空簇降级返回空。"""
+  recur = {
+    'available': True, '候选簇数': 3,
+    '优先级判据': [{'name': '立即治理',
+                    '判据': '次数 ≥5，或簇内含 0–1 级故障'}],
+    '台账缺口': ['设备唯一标识 / 资产编号', '责任人 / 治理期限'],
+    'clusters': [
+      {'name': '廊坊园区｜UPS蓄电池（A101机房）', '园区': '廊坊园区', '次数': 5,
+       '首次': '2026-01-05', '末次': '2026-10-20',
+       '跨度天数': 288, '跨度月数': 9.5,
+       '主因': '设备老化/磨损', '主因一致': True,
+       '处置动作构成': [{'name': '更换备件', 'count': 3},
+                       {'name': '复位重启', 'count': 2}],
+       '更换备件': [{'name': '蓄电池组', 'count': 2}],
+       '涉及部门': ['A1分部'],
+       '建议优先级': '立即治理',
+       '判断建议': '同根因反复（主因「设备老化/磨损」），建议列入专项治理'},
+      {'name': '廊坊园区｜冷水机组（M1-301）', '园区': '廊坊园区', '次数': 3,
+       '首次': None, '末次': None,
+       '跨度天数': None, '跨度月数': None,
+       '主因': '', '主因一致': False,
+       '处置动作构成': [], '更换备件': [],
+       '涉及部门': [], '建议优先级': '持续观察',
+       '判断建议': '未触发升级条件，按现有措施持续观察'},
+    ],
+  }
+  stats = {'window': {'period': 'yearly'},
+           'breakdown_topics': {'available': True}}
+  text = _assert_numbered(build_facts(
+      stats, BREAKDOWN_YEARLY_SPEC, 'repeat',
+      {'breakdown_topics': {'recurrence': recur}}))
+  assert ('重复故障集中分析：次数 ≥ 3 的重复故障簇按次数降序取前 2 簇'
+          '（共 3 个候选簇）') in text, text
+  assert '建议优先级「立即治理」判据：次数 ≥5，或簇内含 0–1 级故障' in text, text
+  assert '复发间隔' not in text, text
+  first = ('重复故障簇「廊坊园区｜UPS蓄电池（A101机房）」：5 次；首次 2026-01-05，末次 2026-10-20；'
+           '跨度 288 天（约 9.5 个月）；主因 设备老化/磨损（主因一致：是）；'
+           '历史处置 更换备件 3、复位重启 2；更换备件 蓄电池组 2 次；涉及部门 A1分部；'
+           '优先级 P0（立即治理）；判断建议：同根因反复（主因「设备老化/磨损」），'
+           '建议列入专项治理')
+  assert first in text, text
+  second = ('重复故障簇「廊坊园区｜冷水机组（M1-301）」：3 次；'
+            '优先级 P3（持续观察）；判断建议：未触发升级条件，按现有措施持续观察')
+  assert second in text, text
+  assert ('工单台账缺口（无独立字段，不做推断）：设备唯一标识 / 资产编号、'
+          '责任人 / 治理期限') in text, text
+  # 候选簇数 == 已取簇数 → 不写「（共 N 个候选簇）」
+  recur2 = dict(recur, 候选簇数=1, clusters=recur['clusters'][:1])
+  t2 = _assert_numbered(build_facts(
+      stats, BREAKDOWN_YEARLY_SPEC, 'repeat',
+      {'breakdown_topics': {'recurrence': recur2}}))
+  assert '（共 ' not in t2 and '取前 1 簇' in t2, t2
+  # 缺键 / 不可用 / 空簇 → 降级返回空（不报错）
+  for d in (None, {}, {'breakdown_topics': {}},
+            {'breakdown_topics': {'recurrence': None}},
+            {'breakdown_topics': {'recurrence': {'available': False, 'clusters': []}}},
+            {'breakdown_topics': {'recurrence': {'available': True, 'clusters': []}}}):
+    assert build_facts(stats, BREAKDOWN_YEARLY_SPEC, 'repeat', d) == [], d
+
+
+def test_change_yearly_change_type_facts_gated_by_mix_shift_chart():
+  """年度变更「变更类型」章：有 mix_shift 图才出结构占比事实；周/月变更 spec 无该图 → 不出。"""
+  from service.scheduled_task.report.spec import (
+    MERGED_CHANGE_SPEC, MERGED_CHANGE_YEARLY_SPEC)
+  ms = {'dims': {'变更类型': [
+    {'项目': '计划型变更', '本期': 8, '上期': 6, '本期占比': 80, '上期占比': 75,
+     '占比变化': 5.0, '增减': 2}]}, 'movers': []}
+  stats = {'window': {'period': 'yearly'}, 'mix_shift': ms}
+  text = '\n'.join(_facts(stats, 'change_type', spec=MERGED_CHANGE_YEARLY_SPEC))
+  assert '变更类型结构占比迁移（按本年单量降序）' in text, text
+  assert '变更类型「计划型变更」：本年 8 单（占 80%），去年 6 单（占 75%）' in text, text
+  assert _facts(stats, 'change_type', spec=MERGED_CHANGE_SPEC) == []
+
+
+def test_change_topic_facts_matrix_and_coverage():
+  """年度变更归因章事实：覆盖率 + 事项分布 + 变更类型×事项矩阵（坐标写全）。"""
+  from service.scheduled_task.report.change_topics import analyze
+  from service.scheduled_task.report.spec import MERGED_CHANGE_YEARLY_SPEC
+  rows = [{'ticketNo': 'P1', 'projectName': 'UPS季度维护', 'modifyTypeV2': '1'}]
+  ct = analyze(rows)
+  lines = [f['事实'] for f in build_facts(
+    {'window': {'period': 'yearly'}}, MERGED_CHANGE_YEARLY_SPEC, 'change_topics',
+    details={'change_topics': ct})]
+  text = '\n'.join(lines)
+  assert '变更事项归类覆盖：已归类 1/1（100%）' in text, text
+  assert '变更事项「维护保养」1 单（占 100%）' in text, text
+  assert '变更类型×变更事项分布' in text and '计划型变更 维护保养 1 单' in text, text
+  assert build_facts({}, MERGED_CHANGE_YEARLY_SPEC, 'change_topics', details={}) == []
+
+
+def test_change_risk_facts_two_roles():
+  """年度变更紧急/高风险两章事实：子集规模、高频原因、复核汇总。"""
+  from service.scheduled_task.report.change_risk import analyze
+  from service.scheduled_task.report.spec import MERGED_CHANGE_YEARLY_SPEC
+  ts = '1780243200000'   # 2026-06-01 08:00 CST（落在统计期内）
+  rows = [{'ticketNo': 'A', 'modifyTypeV2': '3', 'ticketType': '3', 'specialty': '1',
+           'companyName': '润泽科技发展有限公司', 'projectName': '机柜加电',
+           'scheduledStartTime': ts},
+          {'ticketNo': 'B', 'modifyTypeV2': '1', 'ticketType': '1', 'specialty': '2',
+           'companyName': '润泽科技发展有限公司', 'projectName': '空调维护',
+           'scheduledStartTime': ts}]
+  det = [{'ticketNo': 'A', 'fields': {'变更方案': '按MOP执行', '风险识别': '风险',
+                                      '变更原因': '客户上电'}}]
+  cr = analyze(rows, det, {'window': {'cur': ['2026-01-01', '2026-12-31']}})
+  u = '\n'.join(f['事实'] for f in build_facts(
+    {'window': {'period': 'yearly'}}, MERGED_CHANGE_YEARLY_SPEC, 'urgent_change',
+    details={'change_risk': cr}))
+  assert '紧急变更共 1 单' in u and '高频变更原因原文「客户上电」1 单' in u, u
+  h = '\n'.join(f['事实'] for f in build_facts(
+    {'window': {'period': 'yearly'}}, MERGED_CHANGE_YEARLY_SPEC, 'high_risk_change',
+    details={'change_risk': cr}))
+  assert '高风险变更共 1 单' in h and '全量复核「风险评估已填写」' in h, h
+  assert build_facts({}, MERGED_CHANGE_YEARLY_SPEC, 'urgent_change', details={}) == []
 
 
 def main() -> int:

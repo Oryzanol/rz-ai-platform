@@ -15,6 +15,7 @@ const PERM_LABELS: Record<string, string> = {
   'ai:video': '视频生成',
   'ai:agent': 'AI Agent 对话',
   'ai:analysis_report': '分析报告',
+  'ai:analysis_report_download': '分析报告下载',
   'ai:change_notice': '日常运维 · 变更统计',
   'ai:incident_stats': '日常运维 · 事件统计',
   'ai:change_forecast': '日常运维 · 变更预报',

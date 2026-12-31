@@ -38,6 +38,11 @@ export async function mgmtLogin(
   return data;
 }
 
+export async function ticketLogin(ticket: string) {
+  const { data } = await client.post('/auth/ticket-login', { ticket });
+  return data;
+}
+
 export async function refreshToken() {
   const { data } = await client.post('/auth/refresh', {
     refresh_token: sessionStorage.getItem('refresh_token'),

@@ -19,6 +19,7 @@ PUBLIC_PATHS = {
     '/', '/api/v1/health',
     '/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/refresh',
     '/api/v1/auth/reset-password', '/api/v1/auth/captcha', '/api/v1/auth/mgmt-login',
+    '/api/v1/auth/ticket-login',
     '/docs', '/openapi.json', '/redoc',
 }
 
@@ -56,6 +57,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 )
             key = request.headers.get('X-API-Key', '')
             keys = [k.strip() for k in settings.INTEGRATION_API_KEYS.split(',') if k.strip()]
+            # 票据单点登录专属 key：配置了就只认它（与红外/报告的通用 key 隔离）
+            if path.startswith('/api/v1/integrations/sso/'):
+                sso_keys = [k.strip() for k in settings.SSO_TICKET_API_KEYS.split(',') if k.strip()]
+                if sso_keys:
+                    keys = sso_keys
             if not key or not any(hmac.compare_digest(key, k) for k in keys):
                 logger.warning('Integration API 拒绝: API Key 缺失或无效, path=%s, ip=%s',
                                path, request.client.host if request.client else 'unknown')

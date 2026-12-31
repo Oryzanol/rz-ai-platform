@@ -27,7 +27,7 @@ def _repo():
 
 def load_reports(start_s: int, end_s: int, cluster_prefix: str | None = None,
                  chat_ids: list[str] | None = None) -> list[dict]:
-  """窗口内的速报/首报（按消息时间）。
+  """窗口内的速报/首报/进展（按消息时间；进展由 build 挂到前序事件）。
 
   `chat_ids` 限定**园区群**：同园区的其它群（测试群/自检合成数据）不得混进统计表；
   `cluster_prefix` 只是园区名前缀，单靠它挡不住别的群。
@@ -36,7 +36,7 @@ def load_reports(start_s: int, end_s: int, cluster_prefix: str | None = None,
     'SELECT id, chat_id, message_id, cluster, kind, title, create_time, event_time,'
     '       text, sender, event_log_id'
     '  FROM dcim_incident_reports'
-    " WHERE kind IN ('sos', 'first') AND create_time >= %s AND create_time < %s"
+    " WHERE kind IN ('sos', 'first', 'progress') AND create_time >= %s AND create_time < %s"
   )
   args: list = [start_s, end_s]
   if cluster_prefix:

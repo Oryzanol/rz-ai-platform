@@ -153,6 +153,42 @@ class AuthService:
       'user': user_info,
     }
 
+  async def ticket_login(self, phone: str, ip: str = '') -> dict:
+    """票据单点登录：phone 已由一次性 ticket 证明（调用方消费 ticket 后传入）。
+
+    与 mgmt_login 同口径按手机号 find-or-create；不校验密码、不碰 mgmt。
+    """
+    from config.settings import settings
+    user = await user_service.get_by_phone(phone)
+    if user:
+      user_id = user['user_id']
+      if user.get('status') == UserStatus.DISABLED.value:
+        raise ValueError('账号已被禁用，请联系管理员')
+      # 票据代表身份已确认：审批中的账号直接激活（DISABLED 除外）
+      if user.get('status') in (None, UserStatus.PENDING.value):
+        await user_service.update_user(user_id, {'status': UserStatus.ACTIVE.value})
+    else:
+      user_id = await user_service.create_user_from_ticket(
+        phone, settings.MGMT_SSO_DEFAULT_ROLE,
+      )
+
+    await user_service.update_login_info(user_id, ip)
+    try:
+      await user_service.write_audit(
+        user_id, phone, 'sso_ticket_login', 'user', '票据单点登录', ip,
+      )
+    except Exception as e:
+      logger.warning('写入票据登录审计日志失败: %s', e)
+    fresh = await user_service.get_by_id(user_id)
+    access_token = create_access_token(user_id, phone, fresh.get('roles', []))
+    refresh_token = create_refresh_token(user_id)
+    user_info = await user_service.get_user_public(fresh)
+    return {
+      'access_token': access_token,
+      'refresh_token': refresh_token,
+      'user': user_info,
+    }
+
   async def refresh_token(self, refresh_token: str) -> dict:
     """刷新 access_token"""
     user_id = verify_refresh_token(refresh_token)

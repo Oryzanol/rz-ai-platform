@@ -1,4 +1,4 @@
-import client, { getAccessToken } from './client';
+import client, { getAccessToken, refreshAccessToken } from './client';
 import type { Message } from '../types';
 
 export interface ScheduledTask {
@@ -164,12 +164,26 @@ export async function refreshPresetRun(run: PresetRun): Promise<PresetRun> {
   return { ...run, ...resp.data.data };
 }
 
+/** 裸 fetch 取产物 Blob：401 时走统一 refresh 重试一次（与 axios 拦截器共用单飞刷新）。 */
+async function fetchBlobWithRefresh(url: string): Promise<Response> {
+  const doFetch = () => {
+    const token = getAccessToken();
+    return fetch(url, {
+      cache: 'no-store',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  };
+  let resp = await doFetch();
+  if (resp.status === 401) {
+    const fresh = await refreshAccessToken();
+    if (fresh) resp = await doFetch();
+  }
+  return resp;
+}
+
 export async function fetchPresetArtifactBlob(runId: string, filename: string): Promise<Blob> {
-  const token = getAccessToken();
-  const resp = await fetch(presetArtifactUrl(runId, filename), {
-    cache: 'no-store',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const resp = await fetchBlobWithRefresh(presetArtifactUrl(runId, filename));
+  if (resp.status === 403) throw new Error('没有权限访问该报告');
   if (!resp.ok) throw new Error('报告文件获取失败');
   return resp.blob();
 }
@@ -179,8 +193,30 @@ export async function getPresetRunMessages(runId: string): Promise<Message[]> {
   return resp.data.messages ?? [];
 }
 
-export function presetArtifactUrl(runId: string, filename: string): string {
-  return `/api/v1/scheduled-tasks/presets/runs/${runId}/artifacts/${filename}`;
+export function presetArtifactUrl(runId: string, filename: string, download = false): string {
+  return `/api/v1/scheduled-tasks/presets/runs/${runId}/artifacts/${filename}${download ? '?download=1' : ''}`;
+}
+
+/** 从 Content-Disposition 提取中文下载名（RFC 5987 `filename*=UTF-8''…`）。 */
+export function filenameFromDisposition(cd: string | null): string {
+  if (!cd) return '';
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch { /* 落到下一分支 */ }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(cd);
+  return plain ? plain[1].trim() : '';
+}
+
+/** 下载产物 Blob：`download=1` 让后端在 PDF 水印里叠加下载人身份（预览不带）。 */
+export async function fetchPresetArtifactDownloadBlob(
+  runId: string, filename: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const resp = await fetchBlobWithRefresh(presetArtifactUrl(runId, filename, true));
+  if (resp.status === 403) throw new Error('没有分析报告下载权限');
+  if (!resp.ok) throw new Error('报告文件下载失败');
+  const name = filenameFromDisposition(resp.headers.get('Content-Disposition')) || filename;
+  return { blob: await resp.blob(), filename: name };
 }
 
 // ==================== 告警不合规检查（系统预设 · 共享只读）====================

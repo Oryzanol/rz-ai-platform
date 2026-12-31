@@ -1,7 +1,7 @@
 """报告的「内容选择」阶段 —— 把**按位置对齐的结构**摊平成带编号的自述句（确定性，0 次 LLM）。
 
 为什么必须有这一段：此前流水线把 `stats` 里按位置对齐的数组（热力图 `dcs/levels/matrix`、
-`园区×专业` 的 `parks/specialties/matrix`、帕累托的 `pareto/cum_pct`、直方图的
+`园区×专业` 的 `parks/specialties/matrix`、日趋势的 `labels/cur/prev`、直方图的
 `labels/counts`）**原样**丢给模型，让模型自己按行列去数、去对齐。实测事故（2026-10-15）：
 
   热力图解读写「惠州A3分部 4 级事件分布密集且耗时长」，而那一格实为 **0**
@@ -18,6 +18,7 @@
 ⚠️ 与 `common.py` 不同：本模块**不进沙箱**（不被 `run_compute` 拼接），是服务端进程里的纯函数。
 """
 
+from service.scheduled_task.report.breakdown_topics import recurrence_priority_code
 from service.scheduled_task.report.common import (
   DEPT_TABLE_LIMIT, _delta_text, _human_minutes, _pct_text, _period_text,
 )
@@ -105,6 +106,12 @@ def build_facts(stats: dict, spec, role: str, details: dict | None = None) -> li
     lines += _rhythm_facts(stats.get('rhythm'), spec)
     lines += _mom_top_facts(stats.get('mom_top'), spec)
   elif role in ('park', 'specialty'):
+    # 年度故障：级别图与园区图并入同一章（role=park），本章同时给级别事实
+    if _has_chart(spec, 'level', role):
+      ld = stats.get('level_duration') or {}
+      if _has_chart(spec, 'level_duration', role):
+        lines += _matrix_facts(ld, 'levels', 'bins', '级别×验收时长')
+      lines += _level_dur_facts(ld, duration_label=spec.duration_label, timeout_label='超时')
     if _has_chart(spec, 'park_specialty', role):
       lines += _matrix_facts(stats.get('park_specialty'), 'parks', 'specialties', '园区×专业')
     if _has_chart(spec, 'park_level', role):
@@ -125,15 +132,18 @@ def build_facts(stats: dict, spec, role: str, details: dict | None = None) -> li
   elif role == 'repeat':
     if stats.get('year_repeat'):
       lines += _year_repeat_facts(stats, spec)
+    lines += _recurrence_facts(details, spec)
   elif role == 'event_topics':
     lines += _event_topic_facts(stats, details, spec)
+  elif role == 'breakdown_topics':
+    lines += _breakdown_topic_facts(stats, details, spec)
   elif role == 'equipment':
-    # 周报基线不出事实（保持周报逐字不变）；月报/年度补设备类型帕累托事实
+    # 周报基线不出事实（保持周报逐字不变）；月报/年度补设备类型 Top10 对比事实
     if _is_non_weekly(stats, spec):
-      lines += _pareto_facts(stats.get('equipment'))
+      lines += _equipment_facts(stats.get('equipment'))
   elif role == 'equipment_specialty':
     lines += _matrix_facts(stats.get('park_specialty'), 'parks', 'specialties', '园区×专业')
-    lines += _pareto_facts(stats.get('equipment'))
+    lines += _equipment_facts(stats.get('equipment'))
   elif role == 'duration':
     lines += _hist_facts(stats.get('accept'), spec)
     # 按本章收限：年度事件报告的热力图归第 5 章「结构分布」（role=structure），
@@ -143,6 +153,8 @@ def build_facts(stats: dict, spec, role: str, details: dict | None = None) -> li
     if getattr(spec, 'ticket', '') == 'event':
       lines += _entry_lag_facts(stats.get('entry_lag'))
     lines += _impact_facts((details or {}).get('impact'))
+    if yearly and getattr(spec, 'ticket', '') == 'breakdown':
+      lines += _overdue_facts((details or {}).get('overdue'))
   elif role == 'structure':
     # 年度事件报告「工单多维结构分布」：合并 级别 / 专业 / 园区 三小节的事实
     bl = impact_level(stats, details)
@@ -193,6 +205,16 @@ def build_facts(stats: dict, spec, role: str, details: dict | None = None) -> li
     fl = stats.get('flow') or {}
     lines += _flow_duration_facts(fl.get('durations'))
     lines += _flow_level_facts(fl.get('by_level_duration'))
+  elif role == 'change_type':
+    # 年度变更「变更类型与结构占比变化」：周/月变更 spec 无 mix_shift 图 → 门控不触发
+    if _has_chart(spec, 'mix_shift', role):
+      lines += _mix_shift_facts(stats.get('mix_shift'), spec, yearly)
+  elif role == 'change_topics':
+    lines += _change_topic_facts((details or {}).get('change_topics'))
+  elif role == 'device_change':
+    lines += _device_facts((details or {}).get('change_device'))
+  elif role in ('urgent_change', 'high_risk_change'):
+    lines += _change_risk_facts((details or {}).get('change_risk'), role)
   # ---- 阈值工单 ----
   elif role == 'threshold_intent':
     if _has_chart(spec, 'intent_park', role):
@@ -363,18 +385,25 @@ def _matrix_facts(block: dict | None, row_key: str, col_key: str, note: str) -> 
   return out
 
 
-def _pareto_facts(equipment: dict | None) -> list[str]:
-  """帕累托：把平行的 `cum_pct` **折进同一条**（累计占比与设备类型绑死，不可能挂错行）。"""
+def _equipment_facts(equipment: dict | None) -> list[str]:
+  """设备类型 Top10（本期 vs 上期单量，坐标写全）。
+
+  两期比较全部平台算好（含 `delta_count`），模型只照抄、不做减法。
+  上期无数据（`prev is None`）时只写本期，不写变化。
+  """
   eq = equipment or {}
-  pareto, cum = eq.get('pareto') or [], eq.get('cum_pct') or []
-  if not pareto:
+  rows = eq.get('rows') or []
+  if not rows:
     return []
-  out = []
-  for i, r in enumerate(pareto):
-    tail = f'，累计 {cum[i]}%）' if i < len(cum) else '）'
-    out.append(f'{r["name"]} {r["count"]} 单（占 {r["pct"]}%{tail}')
+  top = rows[:10]
+  out = ['设备类型故障 Top10（按本期单量降序）']
+  for r in top:
+    s = f'{r["name"]}：本期 {r["count"]} 单（占 {r["pct"]}%）'
+    if r.get('prev') is not None:
+      s += f'，上期 {r["prev"]} 单，较上期{_change_word(r.get("delta_count"), "单")}'
+    out.append(s)
   if eq.get('classes'):
-    out.append(f'共 {eq["classes"]} 类设备，上图仅列出故障最多的 {len(pareto)} 类')
+    out.append(f'共 {eq["classes"]} 类设备，上图仅列出故障最多的 {len(top)} 类')
   return out
 
 
@@ -528,6 +557,108 @@ def _entry_lag_facts(el: dict | None) -> list[str]:
   return out
 
 
+def _change_topic_facts(ct: dict | None) -> list[str]:
+  """年度变更归因：变更事项归类覆盖与分布 + 变更类型 × 变更事项矩阵（坐标写全）。"""
+  ct = ct or {}
+  if not ct.get('available'):
+    return []
+  out: list[str] = []
+  item = ct.get('item') or {}
+  out.append(f'变更事项归类覆盖：已归类 {item.get("classified", 0)}/{ct.get("n_list", 0)}'
+             f'（{_pct_text(item.get("cov_pct"))}），归「其他」{item.get("other_n", 0)} 单，'
+             f'未标注 {item.get("unknown_n", 0)} 单')
+  for r in item.get('rows') or []:
+    out.append(f'变更事项「{r["name"]}」{r["count"]} 单（占 {_pct_text(r["pct"])}）')
+  out += _matrix_facts(ct.get('matrix_item'), 'rows', 'cols', '变更类型×变更事项')
+  return out
+
+
+def _change_risk_facts(cr: dict | None, role: str) -> list[str]:
+  """年度变更「紧急变更分析」/「高风险变更分析」：分布、构成、指标、复核汇总（坐标写全）。"""
+  cr = cr or {}
+  blk = (cr.get('urgent') if role == 'urgent_change' else cr.get('high')) or {}
+  if not blk.get('available'):
+    return []
+  label = '紧急变更' if role == 'urgent_change' else '高风险变更'
+  out: list[str] = [f'{label}共 {blk.get("n", 0)} 单，占全年变更的 {_pct_text(blk.get("pct"))}']
+  for key, title in (('specialty', '专业'), ('types', '变更类型'), ('levels', '风险等级'),
+                     ('parks', '园区'), ('items', '变更事项'), ('top_names', '高频项目')):
+    for r in blk.get(key) or []:
+      out.append(f'{title}「{r["name"]}」{r["count"]} 单（占 {_pct_text(r["pct"])}）')
+  if role == 'urgent_change':
+    for r in blk.get('reasons') or []:
+      out.append(f'高频变更原因原文「{r["name"]}」{r["count"]} 单（占 {_pct_text(r["pct"])}）')
+  m = blk.get('metrics') or {}
+  out.append(
+    f'审批时长 P50 {_human_minutes(m.get("approve_p50"))}、P90 {_human_minutes(m.get("approve_p90"))}；'
+    f'审批超时率 {_pct_text(m.get("approve_timeout_rate"))}（{m.get("approve_timeout_n", 0)} 单）；'
+    f'驳回 {m.get("reject_n", 0)} 单；按时完成率 {_pct_text(m.get("on_time_rate"))}'
+    f'（{m.get("on_time_n", 0)} / {m.get("on_time_base", 0)} 单）；延迟 {m.get("late_n", 0)} 单；'
+    f'实施时长 P50 {_human_minutes(m.get("actual_p50"))}；已验收 {m.get("accept_n", 0)} 单；'
+    f'已关闭 {m.get("closed_n", 0)} 单；未关闭 {m.get("open_n", 0)} 单'
+    f'（其中已超期 {m.get("overdue_open_n", 0)} 单）；'
+    f'建单到计划开始提前期 P50 {_human_minutes(m.get("lead_p50"))}')
+  txt = blk.get('text') or {}
+  for k, v in (txt.get('fields') or {}).items():
+    chars = '—' if v.get('chars_p50') is None else f'{v["chars_p50"]} 字'
+    out.append(f'详情「{k}」已填写 {v.get("filled", 0)} 单（{_pct_text(v.get("fill_rate"))}），'
+               f'字数中位数 {chars}')
+  if txt.get('with_detail'):
+    out.append(f'变更方案引用标准流程 {txt.get("std_ref_n", 0)} 单'
+               f'（占 {_pct_text(txt.get("std_ref_rate"))}）')
+  if role == 'high_risk_change':
+    for sc in blk.get('scenes') or []:
+      top = '、'.join(f'{x["name"]}（{x["count"]}）' for x in (sc.get('top_names') or []))
+      out.append(
+        f'重点场景「{sc["name"]}」{sc["count"]} 单（占 {_pct_text(sc.get("pct"))}），'
+        f'按时完成率 {_pct_text(sc.get("on_time_rate"))}，'
+        f'审批超时率 {_pct_text(sc.get("approve_timeout_rate"))}，'
+        f'未关闭 {sc.get("open_n", 0)} 单，驳回 {sc.get("reject_n", 0)} 单；'
+        f'高频项目：{top or "—"}')
+    rv = blk.get('review') or {}
+    for it in rv.get('items') or []:
+      out.append(f'全量复核「{it["label"]}」通过 {it["pass"]} 单、未通过 {it["fail"]} 单'
+                 f'（通过率 {_pct_text(it.get("pass_rate"))}）')
+    pers = cr.get('personnel') or {}
+    if pers.get('available'):
+      for b in pers.get('by_level') or []:
+        out.append(
+          f'实施人职级匹配「{b["name"]}」{b["n"]} 单：有实施人 {b["covered"]}、符合 {b["符合"]}、'
+          f'不符合 {b["不符合"]}、无法判定 {b["无法判定"]}、未注明 {b["未注明"]}，'
+          f'可判定符合率 {_pct_text(b.get("符合率"))}')
+      for r in (pers.get('issues') or [])[:10]:
+        out.append(f'实施人职级非符合：{r["ticketNo"]}（{r["level"]}·{r["park"]}）'
+                   f'{r["projectName"]}，实施人：{r["people"]}，判定：{r["match"]}')
+  return out
+
+
+def _device_facts(dd: dict | None) -> list[str]:
+  """设备维度章事实：设备类型分布/风险强度 + 高频系统 + 重复变更强度。"""
+  dd = dd or {}
+  if not dd.get('available'):
+    return []
+  out: list[str] = []
+  for t in dd.get('types') or []:
+    out.append(f'设备类型「{t["name"]}」{t["count"]} 单（占 {_pct_text(t["pct"])}），'
+               f'高风险 {t["high_n"]} 单（{_pct_text(t["high_rate"])}%）、紧急 {t["urgent_n"]} 单，'
+               f'按时完成率 {_pct_text(t.get("on_time_rate"))}，'
+               f'审批超时率 {_pct_text(t.get("approve_timeout_rate"))}')
+  for s in dd.get('systems') or []:
+    out.append(f'高频组合「{s["key"]}」{s["count"]} 单（高风险 {s["high_n"]}、紧急 '
+               f'{s["urgent_n"]}、改造/配置/故障/安全类 {s["nr_n"]}）')
+  rp = dd.get('repeat') or {}
+  out.append(f'「部门×设备类型」组合覆盖 {rp.get("covered_rows", 0)} 单、'
+             f'{rp.get("unique_sys", 0)} 个组合；重复（≥{rp.get("repeat_min", 3)} 次）组合 '
+             f'{rp.get("repeat3_n", 0)} 个、{rp.get("repeat3_rows", 0)} 单'
+             f'（占 {_pct_text(rp.get("repeat3_share"))}）；非例行重复组合 {rp.get("nr3_n", 0)} 个、'
+             f'非例行单 {rp.get("nr3_nr_rows", 0)} 单')
+  for s in rp.get('nr_list') or []:
+    top = '、'.join(f'{x["name"]}（{x["count"]}）' for x in s.get('nr_top_names') or [])
+    out.append(f'非例行重复组合「{s["key"]}」总单量 {s["count"]}、非例行 {s["nr_n"]}、'
+               f'高风险 {s["high_n"]}、紧急 {s["urgent_n"]}；主要非例行项目：{top or "—"}')
+  return out
+
+
 def _pair_facts(rows, label_key: str, value_key: str, note: str) -> list[str]:
   """`[{档位, 单数}]` 形状的分档 → 逐档一句（档位名与数值在原记录里已绑定）。"""
   rows = rows or []
@@ -537,11 +668,13 @@ def _pair_facts(rows, label_key: str, value_key: str, note: str) -> list[str]:
     f'{r.get(label_key)} {r.get(value_key)} 单' for r in rows]
 
 
-def _level_dur_facts(ld: dict | None) -> list[str]:
+def _level_dur_facts(ld: dict | None, duration_label: str = '验收时长',
+                     timeout_label: str = '验收超时') -> list[str]:
   """级别 × 验收时长：各级分位/超时率 + 等级段对比。
 
   比较**全部算好**（与日趋势同一原则）：同一句里给出两段的 P50 差值与超时率，模型不需要
   做减法，也就不会把「3 小时 vs 40 小时」写反（2026-10-15 趋势章同类事故的解法）。
+  默认措辞使周/月报逐字不变；年度故障（合并章）传「故障处理时长」「超时」。
   """
   ld = ld or {}
   rows = ld.get('by_level') or []
@@ -552,9 +685,9 @@ def _level_dur_facts(ld: dict | None) -> list[str]:
 
   out = []
   for r in rows:
-    out.append(f'{r["级别"]} {r["单数"]} 单（占 {r["占比"]}%），验收时长 P50 '
+    out.append(f'{r["级别"]} {r["单数"]} 单（占 {r["占比"]}%），{duration_label} P50 '
                f'{_human_minutes(r["P50分钟"])}、P90 {_human_minutes(r["P90分钟"])}，'
-               f'验收超时 {r["超时单数"]} 单（{_rate(r["超时率"])}）')
+               f'{timeout_label} {r["超时单数"]} 单（{_rate(r["超时率"])}）')
   bands = ld.get('bands') or []
   for b in bands:
     out.append(f'{b["等级段"]}（{b["级别"]}）合计 {b["单数"]} 单（占 {b["占比"]}%），'
@@ -566,8 +699,8 @@ def _level_dur_facts(ld: dict | None) -> list[str]:
     word = '更长' if hi['P50分钟'] > lo['P50分钟'] else (
       '更短' if hi['P50分钟'] < lo['P50分钟'] else '相同')
     tail = '' if word == '相同' else f' {_human_minutes(diff)}'
-    out.append(f'对比：{hi["等级段"]}的验收时长 P50 比 {lo["等级段"]} {word}{tail}；'
-               f'验收超时率 {_rate(hi["超时率"])} vs {_rate(lo["超时率"])}')
+    out.append(f'对比：{hi["等级段"]}的{duration_label} P50 比 {lo["等级段"]} {word}{tail}；'
+               f'{timeout_label}率 {_rate(hi["超时率"])} vs {_rate(lo["超时率"])}')
   return out
 
 
@@ -759,12 +892,17 @@ def _year_repeat_facts(stats: dict, spec) -> list[str]:
   out: list[str] = []
   lt = yr.get('long_term') or []
   total_n = int(yr.get('long_term_n') or len(lt))
-  out.append(f'长期反复（跨月 ≥3 个月且全年 ≥3 次）共 {total_n} 类')
-  for r in lt[:10]:
-    out.append(f'{r["name"]}：全年 {r["count"]} 次，涉及 {r["months"]} 个月、'
-               f'{r["parks"]} 个园区，首次 {r["first"]}，末次 {r["last"]}')
-  if total_n > 10:
-    out.append(f'其余 {total_n - 10} 类长期反复未列出（表仅展示前 10 类）')
+  if spec.ticket == 'breakdown':
+    # 年度故障：只给类别计数与重复集中度，逐类次数/时段/处置统一见「重复故障集中分析」
+    out.append(f'长期反复（跨月 ≥3 个月且全年 ≥3 次）共 {total_n} 类；'
+               f'次数、跨月跨度与处置见重复故障集中分析')
+  else:
+    out.append(f'长期反复（跨月 ≥3 个月且全年 ≥3 次）共 {total_n} 类')
+    for r in lt[:10]:
+      out.append(f'{r["name"]}：全年 {r["count"]} 次，涉及 {r["months"]} 个月、'
+                 f'{r["parks"]} 个园区，首次 {r["first"]}，末次 {r["last"]}')
+    if total_n > 10:
+      out.append(f'其余 {total_n - 10} 类长期反复未列出（表仅展示前 10 类）')
   repeat_rows = stats.get('repeat') or []
   rep_n = sum(int(r.get('count', 0) or 0) for r in repeat_rows)
   facts = []
@@ -779,6 +917,92 @@ def _year_repeat_facts(stats: dict, spec) -> list[str]:
     facts.append(f'全年不同名称（聚类键）共 {yr["class_n"]} 个')
   if facts:
     out.append('重复集中度：' + '；'.join(facts))
+  return out
+
+
+def _recurrence_facts(details: dict | None, spec) -> list[str]:
+  """年度故障「重复故障集中分析」数据事实（簇 Top 的次数 / 跨度 / 主因 / 处置 / 优先级）；
+  `details` 无 recurrence 或缺键时降级返回空、不报错。"""
+  rec = (((details or {}).get('breakdown_topics') or {}).get('recurrence') or {})
+  clusters = rec.get('clusters') or []
+  if not clusters:
+    return []
+  out: list[str] = []
+  cand = rec.get('候选簇数')
+  head = f'重复故障集中分析：次数 ≥ 3 的重复故障簇按次数降序取前 {len(clusters)} 簇'
+  if cand and cand > len(clusters):
+    head += f'（共 {cand} 个候选簇）'
+  out.append(head)
+  for d in rec.get('优先级判据') or []:
+    if d.get('name'):
+      out.append(f'建议优先级「{d["name"]}」判据：{d.get("判据") or "—"}')
+  for c in clusters:
+    seg = [f'重复故障簇「{c.get("name") or "—"}」：{int(c.get("次数") or 0)} 次']
+    if c.get('首次') or c.get('末次'):
+      seg.append(f'首次 {c.get("首次") or "—"}，末次 {c.get("末次") or "—"}')
+    if c.get('跨度天数') is not None:
+      span = f'跨度 {c["跨度天数"]:g} 天'
+      if c.get('跨度月数') is not None:
+        span += f'（约 {c["跨度月数"]:g} 个月）'
+      seg.append(span)
+    if c.get('主因'):
+      seg.append(f'主因 {c["主因"]}（主因一致：{"是" if c.get("主因一致") else "否"}）')
+    acts = [f'{a["name"]} {a["count"]}' for a in (c.get('处置动作构成') or [])[:3]]
+    if acts:
+      seg.append('历史处置 ' + '、'.join(acts))
+    parts = [f'{p["name"]} {p["count"]} 次' for p in (c.get('更换备件') or [])[:3]]
+    if parts:
+      seg.append('更换备件 ' + '、'.join(parts))
+    if c.get('涉及部门'):
+      seg.append('涉及部门 ' + '、'.join(c['涉及部门']))
+    if c.get('建议优先级'):
+      code = recurrence_priority_code(c)
+      seg.append(f'优先级 {code}（{c["建议优先级"]}）')
+    if c.get('判断建议'):
+      seg.append(f'判断建议：{c["判断建议"]}')
+    out.append('；'.join(seg))
+  gaps = rec.get('台账缺口') or []
+  if gaps:
+    out.append('工单台账缺口（无独立字段，不做推断）：' + '、'.join(gaps))
+  return out
+
+
+def _overdue_facts(overdue: dict | None) -> list[str]:
+  """年度故障「超时集中度 + 原因归类」事实句（仅年度故障；缺键/不可用返回空）。
+
+  数字全部来自 `overdue.breakdown`，不臆造；园区/部门用已归一短名（无 `@`、无法人全称）。
+  """
+  bd = (overdue or {}).get('breakdown') or {}
+  if not bd.get('available'):
+    return []
+  out: list[str] = []
+  n = bd.get('overdue_n')
+  if n:
+    out.append(f'超时工单共 {int(n)} 单')
+  nested_rows = (bd.get('by_park_dept') or {}).get('rows') or []
+  if nested_rows:
+    parts = []
+    for r in nested_rows:
+      seg = f'{r["park"]} {int(r["overdue_n"])} 单（{r["pct"]}%）'
+      depts = r.get('depts') or []
+      if depts:
+        seg += '，其中' + '、'.join(
+          f'{d["dept"]} {int(d["overdue_n"])} 单（{d["pct"]}%）' for d in depts)
+      parts.append(seg)
+    out.append('超时在园区分布：' + '；'.join(parts))
+  causes = bd.get('causes') or {}
+  cause_rows = causes.get('rows') or []
+  if cause_rows:
+    text = '超时原因归类：' + '、'.join(
+      f'{r["bucket"]} {int(r["overdue_n"])} 单（{r["pct"]}%）' for r in cause_rows)
+    if causes.get('attributed_n') is not None:
+      rest_n = (sum(int(r['overdue_n']) for r in cause_rows)
+                - int(causes['attributed_n']))
+      text += (f'；详情说明原因的 {int(causes["attributed_n"])} 单'
+               f'（{causes.get("attributed_pct")}%），其余 {rest_n} 单未标注')
+    out.append(text)
+  if bd.get('conclusion'):
+    out.append(f'超时分析结论：{bd["conclusion"]}')
   return out
 
 
@@ -801,7 +1025,7 @@ def _et_samples_text(items, limit: int = 5) -> str:
 
 
 def _event_topic_facts(stats: dict, details: dict | None, spec) -> list[str]:
-  """事件「事件分类归类与处置汇总」章的数据事实（数字全部平台算好，模型只照抄）。"""
+  """事件「事件归因与处置汇总分析」章的数据事实（数字全部平台算好，模型只照抄）。"""
   et = (stats or {}).get('event_topics') or {}
   total = int(et.get('total') or 0)
   if not total:
@@ -883,6 +1107,37 @@ def _event_topic_facts(stats: dict, details: dict | None, spec) -> list[str]:
     return out
   n_det = int(det.get('n_details') or 0)
   out.append(f'事件详情有效样本 {n_det} 条（另取数失败 {int(det.get("failed_n") or 0)} 条）')
+  rose = det.get('rose') or {}
+  for key, label in (('cause', '原因分类'), ('result', '处理结果分类')):
+    blk = rose.get(key) or {}
+    cols, matrix = blk.get('cols') or [], blk.get('matrix') or []
+    if not cols:
+      continue
+    totals = [sum((row[j] if j < len(row) else 0) for row in matrix)
+              for j in range(len(cols))]
+    all_total = sum(totals) or 1
+    out.append(f'{label}（全量事件详情 {n_det} 条，桶合计）：' + '、'.join(
+      f'{c} {t}（占 {_pct_text(round(t / all_total * 100, 1))}）'
+      for c, t in zip(cols, totals) if t))
+  rows, cblk, rblk = rose.get('rows') or [], rose.get('cause') or {}, rose.get('result') or {}
+  ccols, rcols = cblk.get('cols') or [], rblk.get('cols') or []
+  cmatrix, rmatrix = cblk.get('matrix') or [], rblk.get('matrix') or []
+  mains = []
+  for idx, name in enumerate(rows):
+    crow = cmatrix[idx] if idx < len(cmatrix) else []
+    rrow = rmatrix[idx] if idx < len(rmatrix) else []
+    if not sum(crow) and not sum(rrow):
+      continue
+    seg = [name]
+    if crow and ccols:
+      b = max(range(len(crow)), key=lambda j: crow[j])
+      seg.append(f'主因 {ccols[b]}（{crow[b]}/{sum(crow)}）')
+    if rrow and rcols:
+      b = max(range(len(rrow)), key=lambda j: rrow[j])
+      seg.append(f'主结果 {rcols[b]}（{rrow[b]}/{sum(rrow)}）')
+    mains.append('：'.join([seg[0], '，'.join(seg[1:])]) if len(seg) > 1 else seg[0])
+  if mains:
+    out.append('全部事件类别主因与主处理结果：' + '；'.join(mains))
   topic_text = det.get('topic_text') or []
   if topic_text:
     out.append('按事件类别对比原因与处理结果（Top10 事件类别，占比分母为该类别详情单数）')
@@ -920,9 +1175,10 @@ def _event_topic_facts(stats: dict, details: dict | None, spec) -> list[str]:
     for p in parks[:10]:
       s = (f'园区「{p.get("name")}」详情 {int(p.get("n") or 0)} 条'
            f'（占 {_pct_text(p.get("share"))}）')
-      items = (p.get('type_mix') or {}).get('items') or []
+      tm = p.get('type_mix') or {}
+      items = tm.get('all') or tm.get('items') or []
       if items:
-        s += '；Top 类别 ' + _et_top_text(items, 3)
+        s += '；主要类别 ' + _et_top_text(items, 3)
       hl = p.get('high_level') or {}
       if hl:
         s += f'；0–1 级 {int(hl.get("n") or 0)} 条（占 {_pct_text(hl.get("pct"))}）'
@@ -942,11 +1198,213 @@ def _event_topic_facts(stats: dict, details: dict | None, spec) -> list[str]:
   if overall.get('advice'):
     out.append('整体建议：' + '；'.join(overall['advice']))
   if overall.get('rule_advice'):
-    out.append('归类规则维护建议：' + '；'.join(overall['rule_advice']))
+    out.append('填报改进建议：' + '；'.join(overall['rule_advice']))
   if overall.get('cause_unclassified_samples'):
     out.append('原因未归类高频样例：'
                + _et_samples_text(overall['cause_unclassified_samples']))
   if overall.get('result_unclassified_samples'):
     out.append('处理结果未归类高频样例：'
+               + _et_samples_text(overall['result_unclassified_samples']))
+  return out
+
+
+def _breakdown_topic_facts(stats: dict, details: dict | None, spec) -> list[str]:
+  """故障「故障归因与处置汇总分析」章的数据事实（数字全部平台算好，模型只照抄）。"""
+  bt = (stats or {}).get('breakdown_topics') or {}
+  total = int(bt.get('total') or 0)
+  if not total:
+    return []
+  unit = getattr(spec, 'count_unit', '起')
+  out: list[str] = []
+  head = (f'故障分类归类（按专业 / 设备类型，全量 {total} {unit}）：'
+          f'覆盖 {int(bt.get("classified") or 0)} {unit}（占 {_pct_text(bt.get("cov_pct"))}）')
+  if bt.get('unclassified'):
+    names = _et_pairs_text(bt.get('unclassified_top_names'))
+    head += f'，设备类型为空（未标注）{int(bt["unclassified"])} {unit}'
+    head += f'（{names}）' if names else ''
+  if not bt.get('prev_total'):
+    head += '；无上一年度数据'
+  else:
+    head += (f'；{_change_word(total - int(bt["prev_total"]), unit)}'
+             f'（上一年度 {int(bt["prev_total"])} {unit}）')
+  out.append(head)
+  groups = [g for g in (bt.get('groups') or [])
+            if int(g.get('count') or 0) or g.get('prev_count')]
+  if groups:
+    out.append('各专业（按本期单量降序）')
+    for g in groups:
+      s = f'专业「{g["name"]}」：本期 {int(g["count"])} {unit}（占 {_pct_text(g.get("share"))}）'
+      if g.get('prev_count') is None:
+        s += '，无上一年度数据'
+      else:
+        pp = _pct_text(g.get('delta_pp'), signed=True).rstrip('%')
+        s += (f'，上一年度 {int(g["prev_count"])} {unit}'
+              f'（{_change_word(g.get("delta_count"), unit)}），占比变化 {pp} 个百分点')
+      lv = sorted((g.get('levels') or {}).items(), key=lambda kv: (-int(kv[1]), kv[0]))[:3]
+      if lv:
+        s += '；主要级别 ' + '、'.join(f'{k} {v}' for k, v in lv)
+      if g.get('parks'):
+        s += '；主要园区 ' + _et_pairs_text(g.get('parks'), 3)
+      if g.get('dcs'):
+        s += '；主要部门 ' + _et_pairs_text(g.get('dcs'), 3)
+      if g.get('top_types'):
+        s += '；Top 设备类型 ' + _et_pairs_text(g.get('top_types'), 3)
+      out.append(s)
+  types = [t for t in (bt.get('types') or []) if int(t.get('count') or 0)][:10]
+  if types:
+    out.append('设备类型 Top10（按本期单量降序）')
+    for t in types:
+      s = (f'设备类型「{t["name"]}」（{t.get("group") or "—"}）：'
+           f'本期 {int(t["count"])} {unit}（占 {_pct_text(t.get("share"))}）')
+      if t.get('prev_count') is None:
+        s += '，无上一年度数据'
+      else:
+        pp = _pct_text(t.get('delta_pp'), signed=True).rstrip('%')
+        s += (f'，上一年度 {int(t["prev_count"])} {unit}'
+              f'（{_change_word(t.get("delta_count"), unit)}），占比变化 {pp} 个百分点')
+      lv = sorted((t.get('levels') or {}).items(), key=lambda kv: (-int(kv[1]), kv[0]))[:4]
+      if lv:
+        s += '；级别分布 ' + '、'.join(f'{k} {v}' for k, v in lv)
+      if t.get('top_names'):
+        s += '；高发地点 ' + _et_pairs_text(t.get('top_names'), 3)
+      out.append(s)
+  all_types = [t for t in (bt.get('types') or []) if int(t.get('count') or 0)]
+  if all_types:
+    out.append('故障专业与设备类型构成（旭日图数据）：专业 ' + '、'.join(
+      f'{g["name"]} {int(g["count"])}{unit}（占 {_pct_text(g.get("share"))}）'
+      for g in (bt.get('groups') or []) if int(g.get('count') or 0) or g.get('prev_count')))
+    out.append(f'设备类型共 {len(all_types)} 类：' + '、'.join(
+      f'{t["name"]}（{t.get("group") or "—"}）{int(t["count"])}{unit}'
+      f'（占 {_pct_text(t.get("share"))}）' for t in all_types))
+    out.append('设备类型 × 故障级别（Top10）：')
+    for t in types:
+      lv = sorted((t.get('levels') or {}).items(),
+                  key=lambda kv: (-int(kv[1]), kv[0]))
+      if lv:
+        out.append(f'设备类型「{t["name"]}」（{t.get("group") or "—"}）级别分布：'
+                   + '、'.join(f'{k} {v}' for k, v in lv))
+  det = (details or {}).get('breakdown_topics') or {}
+  if not det.get('available'):
+    out.append('本期故障详情不可用，按设备类型的原因/处置结果对比与针对性分析不可用'
+               f'（取数失败 {int(det.get("failed_n") or 0)} 条）')
+    return out
+  n_det = int(det.get('n_details') or 0)
+  out.append(f'故障详情有效样本 {n_det} 条（另取数失败 {int(det.get("failed_n") or 0)} 条）')
+  rose = det.get('rose') or {}
+  omitted_n = rose.get('omitted_n')
+  for key, label in (('cause', '原因分类'), ('result', '处置结果分类')):
+    blk = rose.get(key) or {}
+    cols, matrix = blk.get('cols') or [], blk.get('matrix') or []
+    if not cols:
+      continue
+    totals = [sum((row[j] if j < len(row) else 0) for row in matrix)
+              for j in range(len(cols))]
+    all_total = sum(totals) or 1
+    if omitted_n:
+      head = (f'{label}（图中展示设备类型（详情单数前 {len(rose.get("rows") or [])}，'
+              f'共 {sum(totals)} 条 / 全量 {n_det} 条）桶合计）：')
+    else:
+      head = f'{label}（全量故障详情 {n_det} 条，桶合计）：'
+    out.append(head + '、'.join(
+      f'{c} {t}（占 {_pct_text(round(t / all_total * 100, 1))}）'
+      for c, t in zip(cols, totals) if t))
+  rows, cblk, rblk = rose.get('rows') or [], rose.get('cause') or {}, rose.get('result') or {}
+  ccols, rcols = cblk.get('cols') or [], rblk.get('cols') or []
+  cmatrix, rmatrix = cblk.get('matrix') or [], rblk.get('matrix') or []
+  mains = []
+  for idx, name in enumerate(rows):
+    crow = cmatrix[idx] if idx < len(cmatrix) else []
+    rrow = rmatrix[idx] if idx < len(rmatrix) else []
+    if not sum(crow) and not sum(rrow):
+      continue
+    seg = [name]
+    if crow and ccols:
+      b = max(range(len(crow)), key=lambda j: crow[j])
+      seg.append(f'主因 {ccols[b]}（{crow[b]}/{sum(crow)}）')
+    if rrow and rcols:
+      b = max(range(len(rrow)), key=lambda j: rrow[j])
+      seg.append(f'主结果 {rcols[b]}（{rrow[b]}/{sum(rrow)}）')
+    mains.append('：'.join([seg[0], '，'.join(seg[1:])]) if len(seg) > 1 else seg[0])
+  if mains:
+    out.append(('图中展示设备类型主因与主处置结果：' if omitted_n
+                else '全部设备类型主因与主处置结果：') + '；'.join(mains))
+  cause_agg = det.get('cause') or {}
+  if cause_agg.get('多原因单数') is not None:
+    sec_dist = cause_agg.get('次因分布') or []
+    s = (f'原因多标签归类：多原因（同一文本命中 ≥2 个原因桶）'
+         f'{int(cause_agg.get("多原因单数") or 0)} 条'
+         f'（占 {_pct_text(cause_agg.get("多原因占比"))}），'
+         f'平均每条命中 {float(cause_agg.get("平均命中类数") or 0):g} 类')
+    if sec_dist:
+      s += '；次因分布（占全量有效详情，一单可命中多个次因）：' + '、'.join(
+        f'{x["name"]} {int(x["count"])}（占 {_pct_text(x.get("share"))}）'
+        for x in sec_dist)
+    out.append(s)
+  topic_text = det.get('topic_text') or []
+  if topic_text:
+    out.append('按设备类型对比原因与处置结果（Top10 设备类型，占比分母为该类别详情单数）')
+    for t in topic_text:
+      s = (f'设备类型「{t["name"]}」（{t.get("group") or "—"}，'
+           f'详情 {int(t.get("n") or 0)} 条 / 全量 {int(t.get("total_count") or 0)} {unit}）')
+      if t.get('causes'):
+        s += '；原因 Top5 ' + _et_top_text(t['causes'])
+      if t.get('results'):
+        s += '；处置结果 Top5 ' + _et_top_text(t['results'])
+      if t.get('cause_unclassified'):
+        s += (f'；原因未归类/未标注 {int(t["cause_unclassified"])} 条'
+              f'（占 {_pct_text(t.get("cause_unclassified_pct"))}）')
+      if t.get('result_unclassified'):
+        s += (f'；处置结果未归类/未标注 {int(t["result_unclassified"])} 条'
+              f'（占 {_pct_text(t.get("result_unclassified_pct"))}）')
+      case = t.get('case') or {}
+      if case:
+        s += (f'；典型案例 {case.get("编号") or "—"}「{case.get("故障名称") or "—"}」'
+              f'（{case.get("级别") or "—"}，{case.get("园区") or "—"}）')
+        if case.get('原因摘要'):
+          s += f'，原因摘要：{case["原因摘要"]}'
+        if case.get('结果摘要'):
+          s += f'，结果摘要：{case["结果摘要"]}'
+      out.append(s)
+  if topic_text:
+    adv = [f'设备类型「{t["name"]}」：' + '；'.join(t.get('advice') or [])
+           for t in topic_text if t.get('advice')]
+    if adv:
+      out.append('设备类型针对性建议（平台按本章数据确定性规则触发）：')
+      out.extend(adv)
+  parks = det.get('parks') or []
+  if parks:
+    out.append('园区针对性分析（按详情行归属园区）：')
+    for p in parks[:10]:
+      s = (f'园区「{p.get("name")}」详情 {int(p.get("n") or 0)} 条'
+           f'（占 {_pct_text(p.get("share"))}）')
+      tm = p.get('type_mix') or {}
+      items = tm.get('all') or tm.get('items') or []
+      if items:
+        s += '；主要设备类型 ' + _et_top_text(items, 3)
+      hl = p.get('high_level') or {}
+      if hl:
+        s += f'；0–1 级 {int(hl.get("n") or 0)} 条（占 {_pct_text(hl.get("pct"))}）'
+      if p.get('cause_unclassified_pct') is not None:
+        s += f'；原因未归类 {_pct_text(p.get("cause_unclassified_pct"))}'
+      if p.get('result_unclassified_pct') is not None:
+        s += f'；处置结果未归类 {_pct_text(p.get("result_unclassified_pct"))}'
+      td = p.get('top_diff') or {}
+      if td:
+        s += f'；高于整体最多的设备类型 {td.get("name")}（高 {td.get("pp")} 个百分点）'
+      if p.get('advice'):
+        s += '；建议：' + '；'.join(p['advice'])
+      out.append(s)
+  overall = det.get('overall') or {}
+  if overall.get('analysis'):
+    out.append('整体分析：' + '；'.join(overall['analysis']))
+  if overall.get('advice'):
+    out.append('整体建议：' + '；'.join(overall['advice']))
+  if overall.get('rule_advice'):
+    out.append('填报改进建议：' + '；'.join(overall['rule_advice']))
+  if overall.get('cause_unclassified_samples'):
+    out.append('原因未归类高频样例：'
+               + _et_samples_text(overall['cause_unclassified_samples']))
+  if overall.get('result_unclassified_samples'):
+    out.append('处置结果未归类高频样例：'
                + _et_samples_text(overall['result_unclassified_samples']))
   return out

@@ -15,7 +15,8 @@
 import re
 
 from service.scheduled_task.report.causes import CAUSE_KEYWORDS, classify
-from service.scheduled_task.report.common import _human_minutes, _pct, _pct_text
+from service.scheduled_task.report.common import (
+  PARK_BY_COMPANY, _human_minutes, _pct, _pct_text)
 
 # 影响时长的最短有效样本：少于此数不出分布（三条以下的"分布"只有形状、没有信息）
 MIN_VALID = 3
@@ -91,13 +92,7 @@ _PARK_BY_PREFIX = {
   'LF': '廊坊园区', 'FS': '佛山园区', 'HZ': '惠州园区',
   'PH': '平湖园区', 'CQ': '重庆园区',
 }
-_PARK_BY_COMPANY = {
-  '润泽科技发展有限公司': '廊坊园区',
-  '广东润惠科技发展有限公司': '佛山园区',
-  '惠州润信科技发展有限公司': '惠州园区',
-  '浙江泽悦信息科技有限公司': '平湖园区',
-  '重庆润泽智惠大数据有限公司': '重庆园区',
-}
+_PARK_BY_COMPANY = PARK_BY_COMPANY      # 唯一来源在 common（纯标准库，compute 沙箱也要用）
 
 
 def _specialty_name(raw) -> str:

@@ -1263,6 +1263,14 @@ def _merge_dept_snapshot(base: dict, patch: dict) -> dict:
   out['depts'] = merged
   out['file_count'] = sum(len(i.get('files') or [])
                           for d in merged for i in d.get('items') or [])
+  # 顶层元信息固定：patch 只是单部门/单项刷新的值，不能直接覆盖整期的 taken_at/elapsed/backfill
+  base_taken, patch_taken = base.get('taken_at'), patch.get('taken_at')
+  if base_taken and patch_taken:
+    out['taken_at'] = max(base_taken, patch_taken)
+  elif patch_taken or base_taken:
+    out['taken_at'] = patch_taken or base_taken
+  out['elapsed'] = base.get('elapsed', patch.get('elapsed', 0))
+  out['backfill'] = bool(base.get('backfill') or patch.get('backfill'))
   return out
 
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request, HTTPException
 import re
 from pydantic import BaseModel, Field, field_validator
 from PIL import Image, ImageDraw, ImageFont
-from service.auth import auth_service, user_service
+from service.auth import auth_service, user_service, sso_ticket
 from service.auth.user_service import mask_mgmt_username
 from service.query.mgmt import http as mgmt_http
 from core.mgmt_credentials import encrypt_password
@@ -316,6 +316,38 @@ async def mgmt_login(body: MgmtLoginRequest, request: Request):
   except ValueError as e:
     raise HTTPException(400, str(e))
   _clear_fail_count(account)
+  result['user'] = _inject_agent_enabled(result['user'])
+  return {'ok': True, 'data': result}
+
+
+class TicketLoginRequest(BaseModel):
+  ticket: str = ''
+
+
+@router.post('/ticket-login')
+async def ticket_login(body: TicketLoginRequest, request: Request):
+  """票据单点登录：其他系统签发的一次性 ticket 换 JWT（免输密码）。
+
+  不走验证码、不计入登录失败计数；契约见 docs/features/sso-ticket-jump.md。
+  """
+  if not settings.SSO_TICKET_ENABLED:
+    raise HTTPException(403, '票据单点登录未开启')
+  ticket = (body.ticket or '').strip()
+  if not ticket:
+    raise HTTPException(400, '缺少登录票据')
+  try:
+    payload = sso_ticket.consume_ticket(ticket)
+  except sso_ticket.TicketStoreError:
+    logger.warning('票据单点登录：票据存储不可用')
+    raise HTTPException(503, '登录服务暂不可用，请稍后重试')
+  if not payload:
+    raise HTTPException(400, '登录票据无效或已过期，请重新发起跳转')
+  ip = request.client.host if request.client else ''
+  try:
+    result = await auth_service.ticket_login(payload['phone'], ip)
+  except ValueError as e:
+    raise HTTPException(400, str(e))
+  logger.info('票据单点登录成功: phone=%s ip=%s', payload['phone'], ip)
   result['user'] = _inject_agent_enabled(result['user'])
   return {'ok': True, 'data': result}
 

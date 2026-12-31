@@ -76,13 +76,18 @@ export function DocUpdatePanel() {
     return () => { alive = false; window.clearInterval(timer); };
   }, [data?.running, period, full]);
 
-  // 补跑结束（租约释放）：切到该期看结果，期间下拉里就会出现这条快照
+  // 补跑结束（租约释放）：切到该期看结果，期间下拉里就会出现这条快照。
+  // 当前 period 已是目标期时 setPeriod 是空操作、轮询也已停 → 必须显式重拉，否则停在旧数据。
   useEffect(() => {
     if (!backfill || data?.running !== false) return;
     setNotice(`补跑完成：${backfill.dept} · ${backfill.period}（已并入该期快照）`);
-    setPeriod(backfill.period);
+    if (period === backfill.period) {
+      void load();
+    } else {
+      setPeriod(backfill.period);
+    }
     setBackfill(null);
-  }, [backfill, data?.running]);
+  }, [backfill, data?.running, period, load]);
 
   // 已请求终止且租约已释放：提示结果未保存，并刷新回上一期快照
   useEffect(() => {

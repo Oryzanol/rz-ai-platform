@@ -27,13 +27,17 @@ from config.settings import settings
 from core.sandbox.datasets import detail_cache_path, load_dataset_dir, save_dataset
 from models.scheduled_task import RunStatus
 from service.scheduled_task import repository as repo
-from service.scheduled_task.report.common import _delta_text
+from service.scheduled_task.report.common import _delta_text, park_label_of
 from service.scheduled_task.report import (
-  alarm_decision, alarm_link, event_topics, highlights, impact, overdue, risks)
+  alarm_decision, alarm_link, breakdown_topics, change_device, change_risk, change_topics,
+  event_topics, highlights, impact,
+  overdue, risks)
 from service.scheduled_task.report.narrate import narrate, summarize_details
 from service.scheduled_task.report.quality import assess_details
 from service.scheduled_task.report.render import (
-  build_html, draw_event_topic_charts, draw_level_duration, render_pdf, run_compute,
+  build_html, draw_breakdown_topic_charts, draw_change_device_chart, draw_change_risk_charts,
+  draw_change_topic_charts, draw_event_topic_charts,
+  draw_level_duration, render_pdf, run_compute,
 )
 from service.scheduled_task.report.spec import NATIONWIDE_SCOPE_LABEL
 from service.scheduled_task.report_templates import (
@@ -106,6 +110,68 @@ async def _fetch_window(capability: str, scope: dict, start, end, user_id, max_r
   if truncated:
     logger.warning('报告取数达到上限 %d 行，本期统计不完整', max_rows)
   return records, params, truncated
+
+
+def _rec_pairs(recs, items=None) -> list[tuple[str, str]]:
+  """列表记录 → `[(ticketNo, ticketId)]`（**按记录计数**，同编号多单各自一条）。
+
+  `items` 给了就按它顺序展开：元素可以是 `str`（编号 → 该编号的**全部记录**）或
+  `(ticketNo, ticketId)`（精确到那一条记录）；`recs` 里查不到编号则跳过。
+  `items` 不给则取全部记录。
+  """
+  by_no: dict[str, list[str]] = {}
+  all_pairs: list[tuple[str, str]] = []
+  seen: set[str] = set()
+  for r in recs or []:
+    if not isinstance(r, dict):
+      continue
+    no = str(r.get('ticketNo') or '').strip()
+    tid = str(r.get('ticketId') or '').strip()
+    if not no or not tid:
+      continue
+    by_no.setdefault(no, []).append(tid)
+    if tid not in seen:
+      seen.add(tid)
+      all_pairs.append((no, tid))
+  if items is None:
+    return all_pairs
+  out: list[tuple[str, str]] = []
+  used: set[str] = set()
+  for item in items:
+    if isinstance(item, (list, tuple)):
+      no = str(item[0] or '').strip() if len(item) >= 2 else ''
+      tid = str(item[1] or '').strip() if len(item) >= 2 else ''
+      ids = [tid] if tid and tid in (by_no.get(no) or []) else list(by_no.get(no) or [])
+    else:
+      no = str(item or '').strip()
+      ids = list(by_no.get(no) or [])
+    for one in ids:
+      if one not in used:
+        used.add(one)
+        out.append((no, one))
+  return out
+
+
+def _park_by_ticket_id(cur_recs) -> dict[str, str]:
+  return {str(r.get('ticketId') or '').strip(): park_label_of(r.get('companyName'))
+          for r in cur_recs or []
+          if str(r.get('ticketId') or '').strip() and park_label_of(r.get('companyName'))}
+
+
+def _backfill_park(rows, cur_recs, park_by_no=None) -> None:
+  """详情行回填园区短名（按 `ticketId`；旧行无 id 时回退 `ticketNo`）。"""
+  by_id = _park_by_ticket_id(cur_recs)
+  by_no = park_by_no or {
+    str(r.get('ticketNo') or '').strip(): park_label_of(r.get('companyName'))
+    for r in cur_recs or [] if str(r.get('ticketNo') or '').strip()}
+  if not any(by_id.values()) and not any(by_no.values()):
+    return
+  for row in rows or []:
+    tid = str(row.get('ticketId') or '').strip()
+    park = (by_id.get(tid) if tid else '') or by_no.get(
+      str(row.get('ticketNo') or '').strip(), '')
+    if park:
+      row['park'] = park
 
 
 def _cache_details(thread_id: str, dataset_id: str, details: dict, period: str,
@@ -260,42 +326,64 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
     # 超时单（故障单专属，>6 小时）：第 8 章的接单人统计与 Top5 进展归纳都要详情里的
     # 「受理人 / 处置过程」，故并入详情取数清单、并**优先**排在最前（周报内上限通常是
     # 全量、月报只取 5 条，排前面才拿得到）。无超时单时为空列表，其余类型照旧。
-    overdue_nos = [str(r.get('ticketNo') or '').strip()
-                   for r in (stats.get('overdue') or {}).get('all') or []]
+    overdue_rows = (stats.get('overdue') or {}).get('all') or []
+    overdue_nos = [str(r.get('ticketNo') or '').strip() for r in overdue_rows]
     overdue_nos = [n for n in overdue_nos if n]
+    # 同编号多单按记录计数：超时/重复项带出统计层给的 ticketId，resolve 时精确取详情
+    rep_hint = {}
+    for r in (stats.get('repeat') or []):
+      no = str(r.get('ticketNo') or '').strip()
+      tid = str(r.get('ticketId') or '').strip()
+      if no and tid:
+        rep_hint.setdefault(no, tid)
+    target_items = [(t, rep_hint[t]) if rep_hint.get(t) else t for t in targets]
+    overdue_items = [
+      (str(r.get('ticketNo') or '').strip(), str(r.get('ticketId') or '').strip())
+      if str(r.get('ticketId') or '').strip() else str(r.get('ticketNo') or '').strip()
+      for r in overdue_rows if str(r.get('ticketNo') or '').strip()]
     if period == 'weekly':
       all_nos = [str(n).strip() for n in (stats.get('detail_all') or []) if str(n).strip()]
-      nos = list(dict.fromkeys(overdue_nos + targets + all_nos))  # 保序去重，超时单/代表单优先
+      items = list(dict.fromkeys(overdue_items + target_items + all_nos))
+      nos = list(dict.fromkeys(overdue_nos + targets + all_nos))
       cap = max(1, int(settings.SCHEDULED_TASK_REPORT_WEEKLY_DETAIL_MAX))
-      if len(nos) > cap:
+      if len(items) > cap:
         logger.warning('周报详情 %d 个工单编号超过上限 %d，只取前 %d 个（超时单/代表单优先）',
-                       len(nos), cap, cap)
-        nos = nos[:cap]
-      detail_max = len(nos)
+                       len(items), cap, cap)
+        items = items[:cap]
+      detail_max = len(items)
     else:
       base = [r['ticketNo'] for r in (stats.get('repeat') or [])[:cap_n]
               if r.get('ticketNo')]
+      items = list(dict.fromkeys(overdue_items[:cap_n] + (target_items or base)))
       nos = list(dict.fromkeys(overdue_nos[:cap_n] + (targets or base)))
-      if len(nos) > cap_n:
+      if len(items) > cap_n:
         logger.warning('月报详情 %d 个编号超过上限 %d，只取前 %d 个（超时单优先）',
-                       len(nos), cap_n, cap_n)
-        nos = nos[:cap_n]
+                       len(items), cap_n, cap_n)
+        items = items[:cap_n]
       detail_max = cap_n
-    if nos:
+    pairs = _rec_pairs(cur_recs, items) if items else []
+    if pairs:
+      t_fetch = time.time()
+      details = await _with_retry(
+        '详情取数', lambda: fetch_row_details(
+          thread_id, dataset_id, targets=pairs, user_id=user_id,
+          max_rows=max(detail_max, len(pairs))))
+      rows = (details or {}).get('rows') or []
+      # 全国口径：列表记录带 `companyName`（`_aggregate_companies` 逐公司回填），写回详情行
+      # 供渲染层前置「园区」列。园区级取数没有该列 → 全空 → 不写任何键，行为不变。
+      _backfill_park(rows, cur_recs)
+      failed = sum(1 for r in rows if r.get('error'))
+      logger.info('详情取数：请求 %d 条，成功 %d 条，失败 %d 条，耗时 %.1fs（period=%s）',
+                  len(pairs), len(rows) - failed, failed, time.time() - t_fetch, period)
+      _cache_details(thread_id, dataset_id, details if rows else {}, period, cur_win)
+    elif nos:
+      # 旧数据集没有 ticketId 列时的兜底（行为与改造前一致）
       t_fetch = time.time()
       details = await _with_retry(
         '详情取数', lambda: fetch_row_details(
           thread_id, dataset_id, nos, user_id=user_id, max_rows=detail_max))
       rows = (details or {}).get('rows') or []
-      # 全国口径：列表记录带 `companyName`（`_aggregate_companies` 逐公司回填），写回详情行
-      # 供渲染层前置「园区」列。园区级取数没有该列 → 全空 → 不写任何键，行为不变。
-      park_by_no = {str(r.get('ticketNo') or '').strip(): str(r.get('companyName') or '').strip()
-                    for r in cur_recs if str(r.get('ticketNo') or '').strip()}
-      if any(park_by_no.values()):
-        for row in rows:
-          row_park = park_by_no.get(str(row.get('ticketNo') or '').strip(), '')
-          if row_park:
-            row['park'] = row_park
+      _backfill_park(rows, cur_recs)
       failed = sum(1 for r in rows if r.get('error'))
       logger.info('详情取数：请求 %d 条，成功 %d 条，失败 %d 条，耗时 %.1fs（period=%s）',
                   len(nos), len(rows) - failed, failed, time.time() - t_fetch, period)
@@ -303,26 +391,35 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
     else:
       details = {}
 
-    # 事件月报/年度重点单（0–1 级）详情：工作流按统计层给出的 `high_level_targets` 单独取数
-    # （代表单最多 20 条，覆盖不到全部重点单）。整段 fail-open：失败只记日志，不拖垮报告。
+    # 事件月报/年度重点单（0–1 级）详情：按列表记录精确取（同编号多单各取自己的记录，
+    # 不再按 ticketNo 去重/取 ids[0]）。整段 fail-open：失败只记日志，不拖垮报告。
     if period in ('monthly', 'yearly') and spec.ticket == 'event':
-      hv_nos = list(dict.fromkeys(
-        str(n).strip() for n in (stats.get('high_level_targets') or [])
-        if str(n).strip()))
-      if hv_nos:
+      hv_nos = [str(n).strip() for n in (stats.get('high_level_targets') or [])
+                if str(n).strip()]
+      hv_ids = [str(i).strip() for i in (stats.get('high_level_ids') or [])]
+      if hv_nos and len(hv_ids) == len(hv_nos) and all(hv_ids):
+        hv_items = list(dict.fromkeys(zip(hv_nos, hv_ids)))
+        hv_pairs = _rec_pairs(cur_recs, hv_items)
+      else:
+        # 无 id 时直接按列表记录的级别筛，避免把非 0–1 级兄弟单带进来
+        hv_pairs = []
+        for r in cur_recs:
+          try:
+            lv = int(float(r.get('level')))
+          except (TypeError, ValueError):
+            continue
+          no = str(r.get('ticketNo') or '').strip()
+          tid = str(r.get('ticketId') or '').strip()
+          if lv in (0, 1) and no and tid:
+            hv_pairs.append((no, tid))
+      if hv_pairs:
         try:
           hv_details = await _with_retry(
             '重点单详情取数', lambda: fetch_row_details(
-              thread_id, dataset_id, hv_nos, user_id=user_id, max_rows=len(hv_nos)))
+              thread_id, dataset_id, targets=hv_pairs, user_id=user_id,
+              max_rows=len(hv_pairs)))
           hv_rows = (hv_details or {}).get('rows') or []
-          hv_parks = {str(r.get('ticketNo') or '').strip():
-                      str(r.get('companyName') or '').strip()
-                      for r in cur_recs if str(r.get('ticketNo') or '').strip()}
-          if any(hv_parks.values()):
-            for row in hv_rows:
-              p = hv_parks.get(str(row.get('ticketNo') or '').strip(), '')
-              if p:
-                row['park'] = p
+          _backfill_park(hv_rows, cur_recs)
           details['high_level'] = impact.analyze_high_level(hv_rows, spec)
         except Exception:  # noqa: BLE001 —— 重点单取数失败不能拖垮整份报告
           logger.warning('重点单详情取数失败，跳过重点单处置过程', exc_info=True)
@@ -332,26 +429,19 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
     # `details['rows']`**（代表单/重点单/影响时长/质检口径全部不变）。整段 fail-open。
     if period in ('monthly', 'yearly') and spec.ticket == 'event':
       try:
-        all_nos = list(dict.fromkeys(
-          str(r.get('ticketNo') or '').strip() for r in cur_recs
-          if str(r.get('ticketNo') or '').strip()))
-        if all_nos:
+        all_pairs = _rec_pairs(cur_recs)
+        if all_pairs:
           t_all = time.time()
           all_det = await _with_retry(
             '全量详情取数', lambda: fetch_row_details(
-              thread_id, dataset_id, all_nos, user_id=user_id, max_rows=len(all_nos)))
+              thread_id, dataset_id, targets=all_pairs, user_id=user_id,
+              max_rows=len(all_pairs)))
           all_rows = (all_det or {}).get('rows') or []
           all_failed = sum(1 for r in all_rows if r.get('error'))
           logger.info('全量详情取数：请求 %d 条，成功 %d 条，失败 %d 条，耗时 %.1fs（period=%s）',
-                      len(all_nos), len(all_rows) - all_failed, all_failed,
+                      len(all_pairs), len(all_rows) - all_failed, all_failed,
                       time.time() - t_all, period)
-          ep = {str(r.get('ticketNo') or '').strip(): str(r.get('companyName') or '').strip()
-                for r in cur_recs if str(r.get('ticketNo') or '').strip()}
-          if any(ep.values()):
-            for row in all_rows:
-              park = ep.get(str(row.get('ticketNo') or '').strip(), '')
-              if park:
-                row['park'] = park
+          _backfill_park(all_rows, cur_recs)
           details['event_topics'] = event_topics.analyze(all_rows, stats=stats, spec=spec)
         else:
           details['event_topics'] = event_topics.analyze([], stats=stats, spec=spec)
@@ -364,6 +454,126 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
         await draw_event_topic_charts(ds_dir, details['event_topics'])
       except Exception as exc:  # noqa: BLE001 —— 出图失败不拖垮报告
         logger.warning('事件类别原因/结果/园区图二次绘制失败：%s', exc)
+
+    # 年度故障：全量详情文本聚合（按设备类型的原因/处置结果对比、园区与整体分析建议）。
+    # 独立取数、结果只挂 `details['breakdown_topics']`，**不写进 `details['rows']`**
+    # （代表单 5 条 / quality 口径不变）；全量详情另传给 overdue 做接单人统计与进展归纳
+    # （覆盖率才够按受理人归因）。整段 fail-open。
+    breakdown_all_rows: list[dict] = []
+    if period == 'yearly' and spec.ticket == 'breakdown':
+      try:
+        all_pairs = _rec_pairs(cur_recs)
+        if all_pairs:
+          t_all = time.time()
+          all_det = await _with_retry(
+            '全量详情取数', lambda: fetch_row_details(
+              thread_id, dataset_id, targets=all_pairs, user_id=user_id,
+              max_rows=len(all_pairs)))
+          all_rows = (all_det or {}).get('rows') or []
+          breakdown_all_rows = all_rows
+          all_failed = sum(1 for r in all_rows if r.get('error'))
+          logger.info('全量详情取数：请求 %d 条，成功 %d 条，失败 %d 条，耗时 %.1fs（period=%s）',
+                      len(all_pairs), len(all_rows) - all_failed, all_failed,
+                      time.time() - t_all, period)
+          _backfill_park(all_rows, cur_recs)
+          # 处理时长（`faultHandlingTime` 毫秒 → 分钟）回填到详情行，供重复故障复发分析
+          # / 超时统计的时长口径使用（与 `breakdown_compute._parse_ms` 同口径：
+          # 非数值 / <=0 不写）。按 ticketId 索引，同编号多单互不覆盖。
+          hm = {}
+          for r in cur_recs:
+            tid = str(r.get('ticketId') or '').strip()
+            if not tid or tid in hm:
+              continue
+            try:
+              ms = float(r.get('faultHandlingTime'))
+            except (TypeError, ValueError):
+              continue
+            if ms > 0:
+              hm[tid] = ms / 60000.0
+          if hm:
+            for row in all_rows:
+              minutes = hm.get(str(row.get('ticketId') or '').strip())
+              if minutes is not None:
+                row['minutes'] = minutes
+          details['breakdown_topics'] = breakdown_topics.analyze(all_rows, stats=stats, spec=spec)
+        else:
+          details['breakdown_topics'] = breakdown_topics.analyze([], stats=stats, spec=spec)
+      except Exception:  # noqa: BLE001 —— 全量详情聚合失败不拖垮整份报告
+        logger.warning('全量详情文本聚合失败，跳过故障归因归类详情', exc_info=True)
+        details['breakdown_topics'] = breakdown_topics.analyze([], stats=stats, spec=spec)
+
+    if (details.get('breakdown_topics') or {}).get('available'):
+      try:
+        await draw_breakdown_topic_charts(ds_dir, details['breakdown_topics'])
+      except Exception as exc:  # noqa: BLE001 —— 出图失败不拖垮报告
+        logger.warning('故障归因原因/处置结果/园区图二次绘制失败：%s', exc)
+
+    # 年度变更：按变更名称归类变更事项（全量列表数据，0 额外取数、不拉全量详情）。
+    # 结果只挂 `details['change_topics']`，**不写进 `details['rows']`**。整段 fail-open。
+    if period == 'yearly' and spec.ticket == 'change':
+      try:
+        details['change_topics'] = change_topics.analyze(cur_recs, stats=stats)
+      except Exception:  # noqa: BLE001 —— 归类失败不拖垮整份报告
+        logger.warning('年度变更归因归类失败，跳过变更归因章节', exc_info=True)
+        details['change_topics'] = change_topics.analyze([], stats=stats)
+      stats['change_topics'] = details['change_topics']
+    if (details.get('change_topics') or {}).get('available'):
+      try:
+        await draw_change_topic_charts(ds_dir, details['change_topics'])
+      except Exception as exc:  # noqa: BLE001 —— 出图失败不拖垮报告
+        logger.warning('变更归因构成图二次绘制失败：%s', exc)
+
+    # 年度变更：设备维度分析（设备类型 / 部门×设备类型；全量列表数据，0 额外取数）。
+    if period == 'yearly' and spec.ticket == 'change':
+      try:
+        details['change_device'] = change_device.analyze(cur_recs, stats=stats)
+      except Exception:  # noqa: BLE001 —— 归类失败不拖垮整份报告
+        logger.warning('设备维度变更分析失败，章节降级', exc_info=True)
+        details['change_device'] = change_device.analyze([], stats=stats)
+      stats['change_device'] = details['change_device']
+    if (details.get('change_device') or {}).get('available'):
+      try:
+        await draw_change_device_chart(ds_dir, details['change_device'])
+      except Exception as exc:  # noqa: BLE001 —— 出图失败不拖垮报告
+        logger.warning('变更设备类型图二次绘制失败：%s', exc)
+
+    # 年度变更：紧急 / 高风险变更分析（取 高风险 ∪ 紧急 的详情；fail-open）。
+    if period == 'yearly' and spec.ticket == 'change':
+      try:
+        want_nos = list(dict.fromkeys(
+          str(r.get('ticketNo') or '').strip() for r in cur_recs
+          if str(r.get('ticketNo') or '').strip()
+          and (change_risk.is_urgent(r) or change_risk.is_high(r)
+               or change_risk.is_mid(r))))
+        risk_rows = []
+        if want_nos:
+          t_risk = time.time()
+          risk_det = await _with_retry(
+            '紧急/高风险详情取数',
+            lambda: fetch_row_details(thread_id, dataset_id, want_nos, user_id=user_id,
+                                      max_rows=len(want_nos)))
+          risk_rows = (risk_det or {}).get('rows') or []
+          r_failed = sum(1 for r in risk_rows if r.get('error'))
+          logger.info('紧急/高风险详情取数：请求 %d 条，成功 %d 条，失败 %d 条，耗时 %.1fs（period=%s）',
+                      len(want_nos), len(risk_rows) - r_failed, r_failed,
+                      time.time() - t_risk, period)
+        level_map = await change_risk.resolve_person_levels(risk_rows, cur_recs)
+        details['change_risk'] = change_risk.analyze(
+          cur_recs, risk_rows, stats=stats, level_map=level_map)
+        pers = details['change_risk'].get('personnel') or {}
+        pt = pers.get('total') or {}
+        logger.info('中/高风险实施人职级匹配：合计 %d 单，符合 %d、不符合 %d、无法判定 %d、未注明 %d（职级解析 %d 人）',
+                    pt.get('n', 0), pt.get('符合', 0), pt.get('不符合', 0),
+                    pt.get('无法判定', 0), pt.get('未注明', 0), len(level_map))
+      except Exception:  # noqa: BLE001 —— 取数/统计失败不拖垮整份报告
+        logger.warning('紧急/高风险变更分析失败，章节降级', exc_info=True)
+        details['change_risk'] = change_risk.analyze(cur_recs, [], stats=stats)
+      stats['change_risk'] = details['change_risk']
+    if (details.get('change_risk') or {}).get('available'):
+      try:
+        await draw_change_risk_charts(ds_dir, details['change_risk'])
+      except Exception as exc:  # noqa: BLE001 —— 出图失败不拖垮报告
+        logger.warning('紧急/高风险变更出图失败：%s', exc)
 
     # 长文本归纳（第 10 章逐单表）：只对 spec 声明了 `detail_condense_fields` 的报告调用
     # （目前仅阈值单）—— 其余类型这一句直接返回 {}，不产生网络调用。
@@ -400,10 +610,12 @@ async def run_report_workflow(task, spec, now=None, stats_hook=None) -> None:
                   details['quality']['boilerplate_n'], details['quality']['no_summary_n'])
 
     # 超时单分析（故障单专属）：接单人统计（确定性）+ Top5 进展归纳（一次 LLM 调用）。
-    # 超时清单来自列表（`stats['overdue']`），受理人与故障进展来自上面并入的详情。
-    # 整段 fail-open：失败只记日志，渲染层见不到该键就不出本块，报告照出。
+    # 超时清单来自列表（`stats['overdue']`），受理人与故障进展来自详情：年度已取全量
+    # （`breakdown_all_rows`）→ 用它（覆盖率才够按受理人归因）；全量为空/其余周期回退
+    # `details`。整段 fail-open：失败只记日志，渲染层见不到该键就不出本块，报告照出。
     if spec.ticket == 'breakdown':
-      details['overdue'] = await overdue.analyze(stats, details)
+      od_rows = breakdown_all_rows or (details.get('rows') or [])
+      details['overdue'] = await overdue.analyze(stats, {'rows': od_rows})
 
     # 风险分析（确定性）：按各类型关键指标分级，给「建议排查方向」；改进项优先对应到
     # 其中 高/中 等级的风险项，避免每章硬凑建议。不新增取数、不新增 LLM 调用。

@@ -191,11 +191,11 @@ def _build_breakdown(stats: dict) -> list[dict]:
     high_level = '高' if high_open >= 5 else ('中' if high_open >= 1 else None)
   return [
     _share_row('重复故障占比', quality.get('repeat_n'), total, 20, 10,
-               '对同一设备类型 × 发生地点的重复故障做专项排查，评估根治方案',
+               '对同一园区、同一设备类型 × 发生地点的重复故障做专项排查，评估根治方案',
                _repeat_top(stats.get('repeat'))),
     _row('高风险未关闭故障', f'{int(high_open)} 单' if high_open is not None else '',
          high_level, '≥5 单 高 / 1–4 单 中 / 0 单 不列',
-         '优先清理高等级且未关闭的故障单，评估是否存在处置停滞或复发'),
+         '优先清理高等级且未关闭的故障单，评估是否存在处置停滞或重复故障'),
   ]
 
 

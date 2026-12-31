@@ -765,7 +765,7 @@ async def group_message_search(
     parks: 园区名，逗号分隔（如「廊坊」）；也接受仅查询群名（如「A1日常运维工作群」）。
       留空 = 所有已配置应急园区群（不含仅查询群）。
     sender: 发送人子串（姓名或 open_id）；留空 = 不限。
-    kind: 消息类型：`sos`(速报) / `first`(通报) / `other`(普通消息)；留空 = 全部。
+    kind: 消息类型：`sos`(速报) / `first`(通报) / `progress`(进展) / `other`(普通消息)；留空 = 全部。
   """
   try:
     start_s, end_s, window_label = _event_window(date, start, end)
@@ -784,7 +784,7 @@ async def group_message_search(
   elif normalized in messages_mod.KINDS:
     kinds = (normalized,)
   else:
-    return _err(f'kind 只支持 sos/first/other（或留空），收到「{kind}」')
+    return _err(f'kind 只支持 sos/first/progress/other（或留空），收到「{kind}」')
 
   incident_parks = _configured_parks()
   query_map = feishu_mod.query_chat_map()

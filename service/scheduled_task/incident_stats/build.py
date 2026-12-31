@@ -248,7 +248,12 @@ def _group_reports(reports: list[dict]) -> list[dict]:
      同一次发生，同匹配口径）；若该秒上恰好只有**一个**已匹配组，直接并入它（补齐
      速报/首报时间、消除重复行）——多个已匹配组表示同秒有多起事件，不猜、各留各的。
   3. **发生时间缺失**的报文仍走「首报为锚 + 速报 ±900s 就近吸附」。
+
+  纯进展消息（`rules.is_progress_only`）不进以上三条路径（含历史 `kind='first'`
+  的进展行），分组后由 `_attach_progress` 挂到时间线上前一个事件，找不到则丢弃。
   """
+  progress = [r for r in reports if rules.is_progress_only(r.get('text') or '')]
+  reports = [r for r in reports if not rules.is_progress_only(r.get('text') or '')]
   matched: dict[str, dict] = {}
   unmatched: list[dict] = []
   for report in reports:
@@ -306,7 +311,48 @@ def _group_reports(reports: list[dict]) -> list[dict]:
       best[1]['reports'].append(report)
     else:
       groups.append({'reports': [report]})
+  _attach_progress(groups, progress)
   return groups
+
+
+def _progress_matches(report: dict, group: dict) -> bool:
+  """进展与事件组是否同一语境：同群优先（双方都有 chat_id 时必须相等），
+  缺 chat_id 退回同 cluster；两者都有 cluster 时必须一致。"""
+  cluster = (report.get('cluster') or '').strip()
+  chat_id = (report.get('chat_id') or '').strip()
+  group_reports = group['reports']
+  group_clusters = {(r.get('cluster') or '').strip() for r in group_reports} - {''}
+  if cluster and group_clusters and (len(group_clusters) > 1 or cluster not in group_clusters):
+    return False
+  group_chats = {(r.get('chat_id') or '').strip() for r in group_reports} - {''}
+  if chat_id and group_chats:
+    return chat_id in group_chats
+  return bool(cluster) and cluster in group_clusters
+
+
+def _attach_progress(groups: list[dict], progress: list[dict]) -> None:
+  """按时间线把进展挂到同群**最近的前一个事件**（`group['progress']`），
+  没有前序事件则丢弃（不单独成行）。进展不放进 `group['reports']`，
+  避免污染速报/首报时间与发生时间锚点。"""
+  if not progress:
+    return
+  for report in sorted(progress, key=lambda r: r.get('create_time') or 0):
+    ts = report.get('create_time') or 0
+    best = None
+    for index, group in enumerate(groups):
+      if not _progress_matches(report, group):
+        continue
+      stamps = [r.get('create_time') or 0 for r in group['reports']
+                if (r.get('create_time') or 0) <= ts]
+      if not stamps:
+        continue
+      anchor = max(stamps)
+      latest = max((r.get('create_time') or 0) for r in group['reports'])
+      key = (anchor, latest, -index)
+      if best is None or key > best[0]:
+        best = (key, group)
+    if best is not None:
+      best[1].setdefault('progress', []).append(report)
 
 
 def _pick(reports: list[dict], kind: str) -> dict | None:
@@ -373,9 +419,12 @@ def _compose(group: dict, alarm: dict | None, buildings: dict, index: int,
   if not occurred:
     return None
 
-  # 进展要扫**全组**报文的正文：补发的通报可能只带【进展描述】，不重复首版字段
+  # 进展要扫**全组**报文的正文（含挂进来的独立进展消息）：补发的通报可能只带
+  # 【进展描述】，不重复首版字段
+  progress_reports = list(group.get('progress') or [])
   progress_text = '\n'.join(
-    r.get('text') or '' for r in sorted(reports, key=lambda r: r.get('create_time') or 0))
+    r.get('text') or ''
+    for r in sorted(reports + progress_reports, key=lambda r: r.get('create_time') or 0))
 
   # 匹配不到告警时，用 eWatch 报文自身字段回填（eWatch 是独立系统，同一秒没有 DCIM 告警属正常，
   # 但报文里有 对象/机房/监控项 —— 不解析的话整行只剩时间，全是空白）。

@@ -1,6 +1,7 @@
 """定时任务定义与运行记录持久化（MongoDB）"""
 
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Optional
 from config.mongodb_conn import mongodb_manager
 from config.settings import settings
 from models.scheduled_task import (
+  RunStatus,
   ScheduleType,
   ScheduledTask,
   ScheduledTaskCreate,
@@ -482,6 +484,46 @@ async def list_runs(task_id: str, limit: int = 50, offset: int = 0) -> list[Sche
 async def get_run(run_id: str) -> Optional[ScheduledTaskRun]:
   doc = await mongodb_manager.db[RUNS_COLLECTION].find_one({'run_id': run_id})
   return ScheduledTaskRun(**doc) if doc else None
+
+
+# 未完成状态过滤（陈旧 run 清扫 / 单赢家条件更新共用；测试断言此常量）
+UNFINISHED_FILTER = {'status': {'$in': ['pending', 'running']}}
+
+
+async def list_unfinished_runs(cutoff: datetime, limit: int = 100) -> list[ScheduledTaskRun]:
+  """触发时间早于 cutoff 且仍为 pending/running 的 run（可疑残留，待心跳校验）。"""
+  cursor = (
+    mongodb_manager.db[RUNS_COLLECTION]
+    .find({**UNFINISHED_FILTER, 'triggered_at': {'$lt': cutoff}})
+    .sort('triggered_at', 1).limit(limit)
+  )
+  docs = await cursor.to_list(limit)
+  return [ScheduledTaskRun(**doc) for doc in docs]
+
+
+async def fail_run_if_unfinished(run_id: str, *, error: str, duration_ms: int = 0) -> bool:
+  """条件更新：只有仍是 pending/running 才标 failed。返回是否本次标的（多 worker 单赢家）。"""
+  result = await mongodb_manager.db[RUNS_COLLECTION].update_one(
+    {'run_id': run_id, **UNFINISHED_FILTER},
+    {'$set': {'status': RunStatus.FAILED.value, 'error': error, 'duration_ms': duration_ms}},
+  )
+  return result.modified_count > 0
+
+
+async def has_success_run(task_id: str, period_key: str) -> bool:
+  n = await mongodb_manager.db[RUNS_COLLECTION].count_documents(
+    {'task_id': task_id, 'period_key': period_key, 'status': RunStatus.SUCCESS.value}, limit=1)
+  return n > 0
+
+
+async def count_interrupted_failures(task_id: str, period_key: str, error_prefix: str) -> int:
+  """该任务该期号下被中断标 failed 的次数（含补跑再次中断），自动补跑去重闸用。"""
+  return await mongodb_manager.db[RUNS_COLLECTION].count_documents({
+    'task_id': task_id,
+    'period_key': period_key,
+    'status': RunStatus.FAILED.value,
+    'error': {'$regex': '^' + re.escape(error_prefix)},
+  })
 
 
 # ==================== 完成通知 ====================

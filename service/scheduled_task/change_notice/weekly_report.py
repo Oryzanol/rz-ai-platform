@@ -30,7 +30,9 @@ from service.scheduled_task.change_notice import analysis, compliance
 from service.scheduled_task.change_notice.workflow import collect_events
 from service.scheduled_task.report import common as report_common
 from service.scheduled_task.report import render as report_render
-from service.scheduled_task.report.spec import MERGED_CHANGE_SPEC
+from service.scheduled_task.report.spec import (
+  MERGED_CHANGE_SPEC, MERGED_CHANGE_YEARLY_SPEC,
+)
 from service.scheduled_task.report.workflow import run_report_workflow
 from service.scheduled_task.report_templates import window_for
 
@@ -314,14 +316,16 @@ async def _notice_hook(stats: dict, ds_dir: Path, cur_win, prev_win) -> None:
     cur_events = _events_in(events_all, win)
     # 趋势表「当日进行中」＝该自然日变更统计条数（= 页面同日 total，构造上一致），
     # 写入 stats['trend']['inflight'] 供 render 出列，并用沙箱覆盖 01_trend 加回归线。
-    _labels = (stats.get('trend') or {}).get('labels') or []
-    _inflight = await _notice_inflight(win, _labels)
-    if any(_inflight):
-      stats.setdefault('trend', {})['inflight'] = _inflight
-      try:
-        await _draw_trend_inflight(ds_dir, stats, _inflight)
-      except Exception as e:                       # noqa: BLE001 — 出图失败保留裸 cur/prev 图
-        logger.warning('[ChangeNotice] 趋势进行中出图失败（保留原图）: %s', str(e)[:200])
+    # 年度没有日趋势图（改画各月走势），按日循环 365 次且文案写死本期，跳过。
+    if (stats.get('window') or {}).get('period') != 'yearly':
+      _labels = (stats.get('trend') or {}).get('labels') or []
+      _inflight = await _notice_inflight(win, _labels)
+      if any(_inflight):
+        stats.setdefault('trend', {})['inflight'] = _inflight
+        try:
+          await _draw_trend_inflight(ds_dir, stats, _inflight)
+        except Exception as e:                     # noqa: BLE001 — 出图失败保留裸 cur/prev 图
+          logger.warning('[ChangeNotice] 趋势进行中出图失败（保留原图）: %s', str(e)[:200])
     if not cur_events:
       logger.info('[ChangeNotice] 本期无变更通知，合规章节出占位')
       return
@@ -695,11 +699,13 @@ async def _collect_prev(window: dict) -> list[dict]:
     return []
 
 
-async def run_change_compliance_task(task) -> None:
+async def run_change_compliance_task(task, now=None) -> None:
   """跑一期「变更分析报告」（合并版）。**不抛异常**。
 
   实际编排交给工单流水线（`run_report_workflow`）：工单 13 章 + 3 合规章 + 附录、
   分章解读、出 PDF、落运行记录、发通知全由它统一处理。本模块只通过 `_notice_hook`
-  提供合规数据（塞进 `stats['notice']`）与合规两张图。
+  提供合规数据（塞进 `stats['notice']`）与合规两张图。`now` 为补跑用的期号锚点。
   """
-  await run_report_workflow(task, MERGED_CHANGE_SPEC, stats_hook=_notice_hook)
+  spec = (MERGED_CHANGE_YEARLY_SPEC if str(task.template_id).endswith('__yearly')
+          else MERGED_CHANGE_SPEC)
+  await run_report_workflow(task, spec, stats_hook=_notice_hook, now=now)

@@ -17,6 +17,7 @@ const ALL_PERMISSIONS = [
   'ai:video',
   'ai:agent',
   'ai:analysis_report',
+  'ai:analysis_report_download',
   'ai:change_notice',
   'ai:incident_stats',
   'ai:change_forecast',

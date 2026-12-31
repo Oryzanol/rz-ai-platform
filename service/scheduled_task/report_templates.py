@@ -87,9 +87,10 @@ TICKETS: tuple[dict, ...] = (
   # 本地 PG（群消息 `dcim_change_reports`），**不是 mgmt 工单**。入口仍是
   # `change_notice/weekly_report.py`（runner 按 `changenotice__` 前缀早分支，这里渲染的
   # prompt 永不执行）。`capability: ''` 只为占位，`national_only` 全国合并成一张表。
-  # 周报 + 月报都出（合规窗口随预设周期：周＝上一完整自然周、月＝上一完整自然月）。
+  # 周报 + 月报 + 年度都出（合规窗口随预设周期：周＝上一完整自然周、月＝上一完整自然月、
+  # 年＝上一完整自然年；年度受 `SCHEDULED_TASK_REPORT_YEARLY_ENABLED` 门控）。
   {'id': 'changenotice', 'name': '变更分析', 'capability': '',
-   'dims': '合规率、违规规则分布、园区分布', 'periods': ('weekly', 'monthly'),
+   'dims': '合规率、违规规则分布、园区分布', 'periods': ('weekly', 'monthly', 'yearly'),
    'national_only': True},
   # 供应商服务工单**暂不出报告**：列表接口无时间筛选、确定性 ReportSpec 未实现，
   # 只能走老 agent 路径且口径不清。`periods: ()` → 不生成预设 key，启动时

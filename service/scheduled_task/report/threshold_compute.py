@@ -34,7 +34,7 @@ try:
     _dumbbell, _dots_rate, _draw_rhythm, _draw_scorecard, _emit, _human_minutes,
     _int_ticks, _legend_below, _delta_text, _matrix_counts, _mix_composition,
     _mix_shift, _month_rates, _month_rhythm, _month_series, _mom_attribution,
-    _mom_top, _pct, _pct_text, _period_text, _prev_label, _quarter_series,
+    _mom_top, _park_labeled, _pct, _pct_text, _period_text, _prev_label, _quarter_series,
     _scale_score, _top_card, _trim0, _week_rates, _week_series, _window_trend,
   )
 except ImportError:      # 沙箱：名字已随 common 源码注入
@@ -659,6 +659,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   raw_cur = int(len(df_cur)) if df_cur is not None else 0
   cur, missing_start, out_of_window = _scope(df_cur, window, 'cur')
   prev, _, _ = _scope(df_prev, window, 'prev')
+  cur, prev = _park_labeled(cur), _park_labeled(prev)
   total, prev_total = int(len(cur)), int(len(prev))
 
   trend = _window_trend(cur, prev, 'scheduledStartTime', window)

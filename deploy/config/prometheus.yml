@@ -1,0 +1,27 @@
+# Prometheus 抓取配置（vLLM 模型服务指标）
+#
+# vLLM（Qwen3.5-397B-A17B，TP8）的 /metrics 经 frp 隧道透出在 10.100.17.203:8899：
+#   151 -> 10.100.17.203:8899 (frps) -> 公网隧道 -> .26 frpc -> 10.102.170.21:8000 (vLLM)
+# 该端点无需 API key（实测 200）。
+#
+# 为什么抓这个：2026-12-25 10:19 生产 Agent 轮报 RemoteProtocolError（Server disconnected），
+# 事后核对 vLLM 同一时刻 normal 处理并回 200 OK、KV 0~1%、无排队 → 断在 frp 隧道。
+# `up{job="vllm"} == 0` 就是这类断连的直接信号；request_success_total 的
+# finished_reason="error|abort" 则看模型侧失败，两者分开盯即可区分「模型问题 vs 网络问题」。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: vllm
+    metrics_path: /metrics
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['10.100.17.203:8899']
+        labels:
+          service: vllm
+          model: Qwen3.5-397B-A17B

@@ -1,6 +1,6 @@
 
 [
-  {"cluster": "廊坊A",    "broker": "dcim-broker-rztohj",      "bootstrap": "10.4.0.60:9092"},
+  {"cluster": "廊坊A",    "broker": "dcim-broker-rztohj",      "bootstrap": "10.4.0.60:9092", "concurrency": 12},
   {"cluster": "廊坊B1M1", "broker": "dcim-broker-lfrzb",      "bootstrap": "10.12.251.18:9092", "concurrency": 1},
   {"cluster": "廊坊B1M2", "broker": "dcim-broker-lfbstohj",   "bootstrap": "10.12.250.18:9092"},
   {"cluster": "廊坊BM3",  "broker": "dcim-broker-rzbmstohj",  "bootstrap": "10.12.249.19:9092"},

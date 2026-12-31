@@ -253,6 +253,19 @@ def _epoch_ms(value):
   return None if sec is None else int(sec) * 1000
 
 
+def _epoch_ms_end(value):
+  """结束时间入参 → epoch 毫秒，**裸日期**按「含当天整天」处理（同 `_epoch_seconds_end`）。
+
+  复用 `_epoch_seconds_end` 的裸日期判断：带时分的值与 `_epoch_ms` 结果完全一致。
+  """
+  sec = _epoch_seconds_end(value)
+  if sec is None:
+    return None
+  if isinstance(value, str) and _BARE_DATE_RE.match(value.strip()):
+    return int(sec) * 1000 + 999
+  return int(sec) * 1000
+
+
 # PG 连接池（进程级单例，懒建）。
 #
 # 为什么需要：`_Backend` 每次调用都建一个 PG 连接 —— `psycopg.connect()` 要走 TCP 握手
@@ -878,7 +891,7 @@ def _query_series(params: dict) -> dict:
   cluster = _cluster(params)
   device_type = str(params['device_type']) if params.get('device_type') else None
   start_ms = _epoch_ms(_require(params, 'start_ms')[0])
-  end_ms = _epoch_ms(_require(params, 'end_ms')[0])
+  end_ms = _epoch_ms_end(_require(params, 'end_ms')[0])
   if start_ms is None or end_ms is None:
     raise DcimMetaError(
       'start_ms / end_ms 无法解析为时间：请直接传日期（如 `2026-10-19` 或 '
@@ -1005,7 +1018,7 @@ def _pue_space_names(b: '_Backend', rows: list[dict]) -> dict[tuple[str, str], s
     if not key[0] or not key[1] or key in cache:
       continue
     try:
-      hits = b.pg.find_spaces(key[0], idc=key[1], limit=2)
+      hits = b.pg.find_spaces(key[0], idc=key[1], space_type='1', limit=2)
     except Exception:                       # noqa: BLE001 —— 少个展示名不该让整次查询失败
       hits = []
     cache[key] = str(hits[0].get('name') or '') if hits else ''
@@ -1040,7 +1053,7 @@ def _query_pue(params: dict) -> dict:
         'PUE 时序查询必须给时间窗：请传 `start_ms` / `end_ms`（直接传日期，如 `2026-10-19`，'
         '北京时间）；只看当前值请传 `latest=true`'
       )
-    start_ms, end_ms = _epoch_ms(params['start_ms']), _epoch_ms(params['end_ms'])
+    start_ms, end_ms = _epoch_ms(params['start_ms']), _epoch_ms_end(params['end_ms'])
     if start_ms is None or end_ms is None:
       raise DcimMetaError(
         'start_ms / end_ms 无法解析为时间：请直接传日期（如 `2026-10-19`），也接受毫秒/秒时间戳'

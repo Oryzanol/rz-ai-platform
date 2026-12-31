@@ -43,11 +43,6 @@ def _aware(dt) -> datetime | None:
   return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _iso(dt) -> str | None:
-  aware = _aware(dt)
-  return aware.isoformat() if aware else None
-
-
 def _jobs():
   return mongodb_manager.db[COLLECTION]
 
@@ -82,18 +77,23 @@ def result_entry(index: int, filename: str, info: dict | None) -> dict:
   }
 
 
+TERMINAL_STATUSES = ('succeeded', 'failed')
+
+
 def _doc_to_public(doc: dict) -> dict:
+  """对外字段：未到终态只给进度（done_count），逐张结果与计数到终态才下发。"""
+  status = doc.get('status', '')
+  done = status in TERMINAL_STATUSES
   return {
     'job_id': doc.get('_id', ''),
-    'status': doc.get('status', ''),
+    'status': status,
     'file_count': int(doc.get('file_count') or 0),
     'done_count': int(doc.get('done_count') or 0),
-    'counts': {k: int((doc.get('counts') or {}).get(k) or 0) for k in COUNT_KEYS},
-    'results': list(doc.get('results') or []),
+    'counts': ({k: int((doc.get('counts') or {}).get(k) or 0) for k in COUNT_KEYS}
+               if done else dict(EMPTY_COUNTS)),
+    'results': list(doc.get('results') or []) if done else [],
     'error': doc.get('error') or '',
     'error_code': doc.get('error_code') or '',
-    'created_at': _iso(doc.get('created_at')),
-    'finished_at': _iso(doc.get('finished_at')),
   }
 
 

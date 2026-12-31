@@ -2,8 +2,9 @@
 
 from fastapi import APIRouter
 
-from api.v1.integrations import infrared, reports
+from api.v1.integrations import infrared, reports, sso
 
 router = APIRouter(prefix='/integrations')
 router.include_router(infrared.router)
 router.include_router(reports.router)
+router.include_router(sso.router)

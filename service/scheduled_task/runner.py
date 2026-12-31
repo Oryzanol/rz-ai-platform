@@ -47,69 +47,114 @@ def _retry_budget(task) -> int:
   return max(0, settings.SCHEDULED_TASK_REPORT_RETRY)
 
 
-async def run_task(task) -> None:
+async def run_task(task, recovery_period_key: str | None = None) -> None:
+  """执行一个定时任务：执行期间持 Redis 心跳租约，按模板分派到对应工作流。
+
+  `recovery_period_key`（补跑用）：非空时严格按原期号还原窗口/锚点（绝不按当前时刻重算），
+  还原失败直接返回、不落任何记录（见 `run_recovery.py`）。常规调度不传即行为不变。
+  """
+  from service.scheduled_task.run_lease import hold_run_lease
+
+  async with hold_run_lease(task.task_id):
+    await _dispatch(task, recovery_period_key=recovery_period_key)
+
+
+def _warn_unrecoverable(task, period_key: str, why: str) -> None:
+  logger.warning('补跑跳过（%s）task_id=%s period=%s', why, getattr(task, 'task_id', ''), period_key)
+
+
+async def _dispatch(task, recovery_period_key: str | None = None) -> None:
   """执行一个定时任务：调 Agent 跑一轮，捕获最终回复 + 产物 URL，写运行记录。
 
   预设报告会按 `SCHEDULED_TASK_REPORT_RETRY` 对**可重试错误**自动重试：每次换新 thread
   （卡死的会话留了半截状态），最终把成功那次的 thread 写进运行记录，供「查看对话」。
   """
-  if (getattr(task, 'template_id', '') or '').startswith('training__'):
+  template_id = getattr(task, 'template_id', '') or ''
+
+  if template_id.startswith('training__'):
     from service.scheduled_task.training_report import run_training_task
     await run_training_task(task)
     return
 
   # 事件统计表预设（`incident__…`）：纯确定性流水线，不建 agent、不调 LLM
-  if (getattr(task, 'template_id', '') or '').startswith('incident__'):
-    from service.scheduled_task.incident_stats.workflow import run_incident_task
+  if template_id.startswith('incident__'):
+    from service.scheduled_task.incident_stats.workflow import run_incident_task, window_from_key
 
-    await run_incident_task(task)
+    window = None
+    if recovery_period_key:
+      window = window_from_key(recovery_period_key)
+      if window is None:
+        _warn_unrecoverable(task, recovery_period_key, '事件统计期号无法还原窗口')
+        return
+    await run_incident_task(task, window=window)
     return
 
   # 告警不合规检查预设（`compliance__…`）：同样是确定性流水线
-  if (getattr(task, 'template_id', '') or '').startswith('compliance__'):
+  if template_id.startswith('compliance__'):
+    from service.scheduled_task.compliance import checks
     from service.scheduled_task.compliance.workflow import run_compliance_task
 
-    await run_compliance_task(task)
+    window = None
+    if recovery_period_key:
+      from service.scheduled_task.run_recovery import parse_shift_key
+
+      parsed = parse_shift_key(recovery_period_key)
+      if parsed is None:
+        _warn_unrecoverable(task, recovery_period_key, '不合规检查期号无法还原窗口')
+        return
+      window = checks.shift_window_for(parsed[0], parsed[1])
+      if window['key'] != recovery_period_key.strip():
+        _warn_unrecoverable(task, recovery_period_key, '不合规检查期号无法还原窗口')
+        return
+    await run_compliance_task(task, window=window)
     return
 
   # 供应商服务工单季度合规检查预设（`supplier_compliance__…`）：确定性流水线，
   # 按文档更新的园区 × 楼宇清单跑上一季（并重跑上上季），不建 agent
-  if (getattr(task, 'template_id', '') or '').startswith('supplier_compliance__'):
+  if template_id.startswith('supplier_compliance__'):
     from service.supplier_compliance.service import run_scheduled
 
     await run_scheduled()
     return
 
   # 文档更新检查预设（`doc_update__…`）：确定性快照比对，不建 agent、不调 LLM
-  if (getattr(task, 'template_id', '') or '').startswith('doc_update__'):
+  if template_id.startswith('doc_update__'):
     from service.doc_update.workflow import run_doc_update_task
 
     await run_doc_update_task(task)
     return
 
   # 运维管理体系同步（`kb_ops_tree__…`）：整树对知识库，不建 agent、不调 LLM
-  if (getattr(task, 'template_id', '') or '').startswith('kb_ops_tree__'):
+  if template_id.startswith('kb_ops_tree__'):
     from service.kb_ops_tree.sync import run_kb_ops_tree_task
 
     await run_kb_ops_tree_task(task)
     return
 
   # 应急演练周审查预设（`drill_audit__…`）：扫描到点该审的演练周并落结论，不建 agent
-  if (getattr(task, 'template_id', '') or '').startswith('drill_audit__'):
+  if template_id.startswith('drill_audit__'):
     from service.drill_audit.weekly import run_weekly_task
 
     await run_weekly_task(task)
     return
 
   # 每日变更统计（`change_notice__…`）：读群消息解析，出 xlsx，不建 agent、不调 LLM
-  if (getattr(task, 'template_id', '') or '').startswith('change_notice__'):
-    from service.scheduled_task.change_notice.workflow import run_change_notice_task
+  if template_id.startswith('change_notice__'):
+    from service.scheduled_task.change_notice.workflow import (
+      run_change_notice_task, window_from_day_key,
+    )
 
-    await run_change_notice_task(task)
+    window = None
+    if recovery_period_key:
+      window = window_from_day_key(recovery_period_key)
+      if window is None:
+        _warn_unrecoverable(task, recovery_period_key, '变更统计期号无法还原窗口')
+        return
+    await run_change_notice_task(task, window=window)
     return
 
   # 变更预报（`change_forecast__…`）：查 mgmt 变更单汇总明日计划变更，每小时刷缓存、每日推飞书
-  if (getattr(task, 'template_id', '') or '').startswith('change_forecast__'):
+  if template_id.startswith('change_forecast__'):
     from service.scheduled_task.change_forecast.workflow import run_change_forecast_task
 
     await run_change_forecast_task(task)
@@ -117,14 +162,20 @@ async def run_task(task) -> None:
 
   # 变更通知合规周报（`changenotice__…`，注意**无下划线**，与上面 `change_notice__` 互不匹配）：
   # 同一份群消息数据，按可扩展规则表判合规、出 PDF，不建 agent、不调 LLM
-  if (getattr(task, 'template_id', '') or '').startswith('changenotice__'):
+  if template_id.startswith('changenotice__'):
     from service.scheduled_task.change_notice.weekly_report import run_change_compliance_task
 
-    await run_change_compliance_task(task)
+    now = None
+    if recovery_period_key:
+      now = _period_anchor_for(template_id, recovery_period_key)
+      if now is None:
+        _warn_unrecoverable(task, recovery_period_key, '变更合规报告期号无法还原锚点')
+        return
+    await run_change_compliance_task(task, now=now)
     return
 
   # 人员信息报告（`personnel__…`）：在册快照 + 证书，服务端循环取档案，不建 agent
-  if (getattr(task, 'template_id', '') or '').startswith('personnel__'):
+  if template_id.startswith('personnel__'):
     from service.scheduled_task.report.personnel import run_personnel_task
 
     await run_personnel_task(task)
@@ -134,11 +185,17 @@ async def run_task(task) -> None:
   # 只留一次无工具的 LLM 调用来写解读 —— 不再付 agent 那 ~29.5k tokens 的固定开销与多轮 prefill。
   from service.scheduled_task.report import get_report_spec
 
-  spec = get_report_spec(getattr(task, 'template_id', '') or '')
+  spec = get_report_spec(template_id)
   if spec is not None:
     from service.scheduled_task.report.workflow import run_report_workflow
 
-    await run_report_workflow(task, spec)
+    now = None
+    if recovery_period_key:
+      now = _period_anchor_for(template_id, recovery_period_key)
+      if now is None:
+        _warn_unrecoverable(task, recovery_period_key, '报告期号无法还原锚点')
+        return
+    await run_report_workflow(task, spec, now=now)
     return
 
   from service.agent.agent_service import AgentService
@@ -262,6 +319,19 @@ def _period_of(preset_key: str) -> tuple[str, str]:
   from service.scheduled_task.report_templates import period_of
 
   return period_of(preset_key)
+
+
+def _period_anchor_for(template_id: str, period_key: str):
+  """报告族补跑：期号 → now 锚点；类型与任务周期不符/非法 → None。"""
+  from service.scheduled_task.report_templates import parse_key
+  from service.scheduled_task.run_recovery import parse_period_anchor
+
+  parsed = parse_period_anchor(period_key)
+  if parsed is None:
+    return None
+  key_parsed = parse_key(template_id)
+  task_period = key_parsed[2] if key_parsed else template_id.rsplit('__', 1)[-1]
+  return parsed[1] if parsed[0] == task_period else None
 
 
 def _split_permissions() -> list[str]:

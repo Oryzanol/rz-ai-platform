@@ -11,11 +11,13 @@ from zoneinfo import ZoneInfo
 
 _TZ = ZoneInfo('Asia/Shanghai')
 
-KINDS = ('change', 'sos', 'first', 'other')
-_KIND_LABELS = {'change': '变更', 'sos': '速报', 'first': '通报', 'other': '消息'}
+KINDS = ('change', 'sos', 'first', 'progress', 'other')
+_KIND_LABELS = {'change': '变更', 'sos': '速报', 'first': '通报',
+                'progress': '进展', 'other': '消息'}
 # 中文别名 → kind 码（模型常直接写「速报/通报」，别让它因此报错）
 _KIND_ALIASES = {'变更': 'change', '变更通知': 'change',
                  '速报': 'sos', '首报': 'first', '通报': 'first',
+                 '进展': 'progress', '进展同步': 'progress',
                  '消息': 'other', '普通消息': 'other'}
 _TOKEN_SPLIT = re.compile(r'[,，、;；\s]+')
 

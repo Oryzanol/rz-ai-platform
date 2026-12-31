@@ -63,6 +63,14 @@ _CARD = (
   '【进展描述】 : 1.现场人员确认为UPS逆变器温度高告警'
 )
 
+# 纯进展消息（用户 2026-12-25 反馈原样）：只有进展同步/通报时间/进展描述，
+# 没有任何事件身份字段 —— 不是独立事件，是同群时间线上前一个事件的进展
+_PROGRESS = (
+  '进展同步1\n'
+  '【通报时间】： 2026年12月25日12:22:06\n'
+  '【进展描述】：1.现场查看62模组DGM32漏油绳处没有发现漏油现象'
+)
+
 
 def test_event_types():
   cases = {
@@ -167,6 +175,10 @@ def test_classify():
   # 多行结构化速报仍算速报
   assert feishu.classify(
     '【RZ-FS-A3数据中心速报】\n【发生时间】2026-11-05 10:00:00') == 'sos'
+  # 纯进展消息 → progress（带「通报时间」也不算通报、不触发抽取/告警匹配）
+  assert feishu.classify(_PROGRESS) == 'progress'
+  # 完整卡片（有事件概述/发生时间等身份字段）+ 尾部进展同步块 → 仍按首报
+  assert feishu.classify(_CARD) == 'first'
   # 速报优先于通报 —— 速报正文常写「已通报二线」，先判通报会把速报算成首报
   assert feishu.classify('【RZ-FS-A3数据中心速报】\n已通报二线工程师') == 'sos'
   assert feishu.classify('今天进展怎么样') == 'other'
@@ -240,6 +252,26 @@ def test_ignored_report_predicate():
     ('速报：M1-204 机房漏水', '速报：M1-204 机房漏水\n已通报二线'),
   ):
     assert not rules.is_ignored_report(title, text), (title, text)
+
+
+def test_progress_only_detector():
+  """纯进展消息识别：有进展标记 + 无任何事件身份字段。通报时间/通报人 不算身份。"""
+  assert rules.is_progress_only(_PROGRESS)
+  # 【进展描述】/ 裸标签「进展描述：」两种写法（无「进展同步N」）同样算进展
+  assert rules.is_progress_only('【进展描述】现场已确认无异常')
+  assert rules.is_progress_only('进展描述：已恢复')
+  # 完整事件卡片（含事件概述/发生时间）+ 尾部进展同步块 → 不是纯进展
+  assert not rules.is_progress_only(_CARD)
+  assert not rules.is_progress_only(
+    '【发生时间】：2026年12月25日12:00:00\n进展同步1\n【进展描述】：现场查看')
+  # 速报/首报/eWatch 身份字段 → 不是纯进展
+  assert not rules.is_progress_only('【RZ-FS-A3数据中心速报】\n进展同步1\n【进展描述】：甲')
+  assert not rules.is_progress_only(_EWATCH)
+  assert not rules.is_progress_only('【事件概述】UPS逆变器故障报警\n进展描述：甲')
+  # 普通消息、空串 → 不是
+  assert not rules.is_progress_only('今天进展怎么样')
+  assert not rules.is_progress_only('')
+  assert not rules.is_progress_only(None)
 
 
 def test_classify_by_chat():
@@ -397,6 +429,73 @@ def test_group_reports():
     _report('sos', _T0 + 60, cluster='平湖', event_time=_T0),
   ])
   assert len(groups) == 2
+
+
+def test_progress_attaches_to_preceding_event():
+  """纯进展消息挂到同群时间线上前一个事件，不进 reports、不单独成行。"""
+  event_text = ('【发生时间】2026-12-25 12:00:00\n【地点】廊坊园区A1数据中心\n'
+                '【事件概述】62模组漏水绳告警\n【事件类型】漏水报警')
+  event = _report('first', _T0 + 600, event_log_id='E1', text=event_text,
+                  event_time=_T0)
+  progress = _report('progress', _T0 + 900, event_log_id=None, text=_PROGRESS,
+                     event_time=None)
+
+  groups = build._group_reports([event, progress])
+  assert len(groups) == 1
+  assert groups[0]['reports'] == [event]
+  assert groups[0]['progress'] == [progress]
+  row = build._compose(groups[0], None, {}, 1)
+  assert row['事件进展'] == '1.现场查看62模组DGM32漏油绳处没有发现漏油现象', row['事件进展']
+  # 首报时间不被进展消息的时间污染
+  assert row['首报时间'] == rules.fmt_event_time(_T0 + 600)
+  assert row['事件名称'] == '62模组漏水绳告警'
+
+  # 历史库里 kind='first' 的进展行同样按正文识别挂载（不迁移、不删库）
+  legacy = _report('first', _T0 + 900, event_log_id=None, text=_PROGRESS,
+                   event_time=None)
+  groups = build._group_reports([event, legacy])
+  assert len(groups) == 1 and groups[0]['reports'] == [event]
+  assert len(groups[0]['progress']) == 1 and groups[0]['progress'][0]['kind'] == 'first'
+
+  # 进展前没有任何事件 → 丢弃，不单独成组/成行
+  assert build._group_reports([progress]) == []
+  assert build._group_reports([legacy]) == []
+
+  # 多个前序事件 → 挂到时间线上最近的那个
+  early = _report('first', _T0 + 100, event_log_id='E1', text=event_text, event_time=_T0)
+  late = _report('first', _T0 + 1000, event_log_id='E2', text=event_text,
+                 event_time=_T0 + 800)
+  progress2 = _report('progress', _T0 + 1200, text=_PROGRESS, event_time=None)
+  groups = build._group_reports([early, late, progress2])
+  assert len(groups) == 2
+  by_id = {g['reports'][0]['event_log_id']: g for g in groups}
+  assert by_id['E2']['progress'] == [progress2]
+  assert 'progress' not in by_id['E1']
+
+  # 进展早于事件（无前序事件）→ 丢弃
+  groups = build._group_reports([
+    _report('progress', _T0 - 100, text=_PROGRESS, event_time=None),
+    event,
+  ])
+  assert len(groups) == 1 and 'progress' not in groups[0]
+
+  # 跨园区 / 跨群 → 不挂过去
+  groups = build._group_reports([
+    event,
+    _report('progress', _T0 + 900, cluster='平湖', text=_PROGRESS, event_time=None),
+  ])
+  assert len(groups) == 1 and 'progress' not in groups[0]
+  groups = build._group_reports([
+    dict(event, chat_id='oc_a'),
+    dict(progress, chat_id='oc_b', cluster='廊坊'),
+  ])
+  assert len(groups) == 1 and 'progress' not in groups[0]
+  # 同群 → 挂上
+  groups = build._group_reports([
+    dict(event, chat_id='oc_a'),
+    dict(progress, chat_id='oc_a', cluster='廊坊'),
+  ])
+  assert len(groups) == 1 and groups[0]['progress'][0]['chat_id'] == 'oc_a'
 
 
 def test_repeated_reports_latest_wins():

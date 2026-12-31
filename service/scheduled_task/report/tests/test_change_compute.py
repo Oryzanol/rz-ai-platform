@@ -454,6 +454,64 @@ def test_scatter_carries_level_and_ordered_colors():
   assert _ordered_colors(1) == [_TIME_LADDER[0]]
 
 
+_YEARLY_WINDOW = {'cur': ('2026-01-01', '2026-12-31'),
+                  'prev': ('2025-01-01', '2025-12-31'), 'period': 'yearly'}
+
+
+def _ts_ms(text: str) -> int:
+  return int(pd.Timestamp(text, tz='Asia/Shanghai').timestamp() * 1000)
+
+
+def test_yearly_stats():
+  """年度分支：12 月走势 + 5 条率线 + 季度 + 结构占比变化；不写月报专属键。"""
+  prev = pd.DataFrame([
+    ['Y-1', _ts_ms('2025-03-10 08:00'), _ts_ms('2025-03-10 09:00'), 1, 1, 1, '廊坊', 'A分部'],
+    ['Y-2', _ts_ms('2025-11-05 08:00'), _ts_ms('2025-11-05 09:00'), 2, 2, 2, '平湖', 'B分部'],
+  ], columns=['ticketNo', 'scheduledStartTime', 'scheduledEndTime', 'ticketType',
+              'modifyTypeV2', 'specialty', 'companyName', 'dc'])
+  s = compute_stats(_fixture(), prev, _YEARLY_WINDOW)
+  ms = s['month_series']
+  assert len(ms['labels']) == 12 and len(ms['cur']) == 12 and len(ms['prev']) == 12, ms
+  # 年度窗口下 C-4（9 月计划开始）落在年内 → 保留，共 7 条；月度窗口才会剔除它
+  assert sum(ms['cur']) == s['total'] == 7, ms['cur']
+  assert ms['cur'][8] == 1 and ms['cur'][9] == 6, ms['cur']
+  assert ms['prev'][2] == 1 and ms['prev'][10] == 1, ms['prev']
+  assert list(ms['rates']) == ['紧急变更占比', '按时完成率', '审批超时率'], list(ms['rates'])
+  assert all(len(v) == 12 for v in ms['rates'].values()), ms['rates']
+  qs = s['quarter_series']
+  assert qs['labels'] == ['Q1', 'Q2', 'Q3', 'Q4'], qs
+  assert qs['cur'] == [0, 0, 1, 6] and qs['prev'] == [1, 0, 0, 1], qs
+  dims = s['mix_shift']['dims']
+  assert list(dims) == ['变更类型', '变更等级', '园区', '专业'], list(dims)
+  assert 'rhythm' not in s and 'mom_top' not in s and s['detail_all'] == []
+  assert 'window_metrics' in s['schedule']
+  assert s['kpi']['total']['sub'] == f'去年 {s["prev_total"]} 单', s['kpi']['total']
+  # 周/月报契约不受影响：月报仍有 rhythm/mom_top，无 month_series
+  month = compute_stats(_fixture(), _prev(), {**_WINDOW, 'period': 'monthly'})
+  assert 'rhythm' in month and 'mom_top' in month and 'month_series' not in month
+  assert month['kpi']['total']['sub'] == f'上一期 {month["prev_total"]} 单'
+
+
+def test_yearly_window_metrics():
+  from service.scheduled_task.report.change_compute import _window_metrics
+  t = lambda x: int(pd.Timestamp(x, tz='Asia/Shanghai').timestamp() * 1000)
+  df = pd.DataFrame([
+    {'scheduledStartTime': t('2026-10-05 22:00'), 'scheduledEndTime': t('2026-10-06 02:00'),
+     'executeStartTime': t('2026-10-05 23:30'), 'executeEndTime': t('2026-10-06 00:30')},
+    {'scheduledStartTime': t('2026-10-07 08:00'), 'scheduledEndTime': t('2026-10-07 12:00'),
+     'executeStartTime': t('2026-10-07 09:00'), 'executeEndTime': t('2026-10-07 14:00')},
+    {'scheduledStartTime': t('2026-10-08 08:00'), 'scheduledEndTime': t('2026-10-09 08:00'),
+     'executeStartTime': float('nan'), 'executeEndTime': float('nan')},
+  ])
+  wm = _window_metrics(df)
+  assert wm['plan_cross_base'] == 3 and wm['plan_cross_n'] == 2, wm
+  assert wm['actual_cross_base'] == 2 and wm['actual_cross_n'] == 1, wm
+  assert wm['within_base'] == 2 and wm['within_n'] == 1, wm
+  assert wm['util_p50'] == 0.75, wm
+  s = compute_stats(_fixture(), _prev(), _WINDOW)
+  assert 'window_metrics' not in s['schedule']
+
+
 def main() -> int:
   """无框架跑法：逐个跑测试函数，打印结果并返回退出码。"""
   tests = [(n, f) for n, f in sorted(globals().items())

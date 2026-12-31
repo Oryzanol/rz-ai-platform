@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Loader2, ArrowLeft, RefreshCw, ChevronDown, Clock,
-  FileText, Layers, CalendarRange, CheckCircle2, XCircle,
+  FileText, Layers, CalendarRange, CheckCircle2, XCircle, Download,
 } from 'lucide-react';
 import { PlatformShell } from '@/components/platform-shell';
 import { FilterSelect, type Opt } from '@/components/filter-select';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/stores/authStore';
 import {
-  listReportPresets, fetchPresetArtifactBlob, refreshPresetRun,
+  listReportPresets, fetchPresetArtifactBlob, fetchPresetArtifactDownloadBlob, refreshPresetRun,
   type ReportPreset, type PresetRun,
 } from '@/api/scheduledTasks';
 
@@ -86,6 +87,8 @@ function periodIssue(r: PresetRun): string {
 }
 
 export default function AnalysisReportsPage() {
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const canDownload = hasPermission('ai:analysis_report_download');
   const [presets, setPresets] = useState<ReportPreset[]>([]);
   const [runs, setRuns] = useState<PresetRun[]>([]);
   const [total, setTotal] = useState(0);
@@ -182,6 +185,24 @@ export default function AnalysisReportsPage() {
     setDetail(null);
   };
 
+  /** 下载 PDF：走后端 `download=1`，水印里带当前下载人（预览不带）。 */
+  const downloadReport = async (r: PresetRun) => {
+    const url = r.artifact_urls?.find((u) => u.toLowerCase().endsWith('.pdf'));
+    if (!url) return;
+    const filename = url.split('/').pop() || '';
+    try {
+      const { blob, filename: saveName } = await fetchPresetArtifactDownloadBlob(r.run_id, filename);
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = saveName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (e) {
+      setDetail((cur) => cur ? { ...cur, error: (e as Error).message } : cur);
+    }
+  };
+
   const downloadSource = async (r: PresetRun) => {
     const url = r.artifact_urls?.find((u) => u.endsWith('/training-source.json'));
     if (!url) return;
@@ -209,6 +230,11 @@ export default function AnalysisReportsPage() {
           <Button size="sm" variant="ghost" onClick={closeRun}>
             <ArrowLeft className="size-4" /> 返回目录
           </Button>
+          {canDownload && detail.run.artifact_urls?.some((u) => u.toLowerCase().endsWith('.pdf')) && (
+            <Button size="sm" variant="outline" onClick={() => void downloadReport(detail.run)}>
+              <Download className="size-4" /> 下载
+            </Button>
+          )}
           {detail.run.artifact_urls?.some((u) => u.endsWith('/training-source.json')) && (
             <Button size="sm" variant="outline" onClick={() => void downloadSource(detail.run)}>
               下载原始数据

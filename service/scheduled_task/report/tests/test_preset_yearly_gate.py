@@ -76,6 +76,10 @@ def test_switch_off():
     assert key in keys, key
   # 问题单只出全国月度（national_only + 无 yearly）
   assert 'question__nationwide__monthly' in keys
+  # 变更分析（changenotice）周/月照出，年度受门控
+  assert 'changenotice__nationwide__weekly' in keys
+  assert 'changenotice__nationwide__monthly' in keys
+  assert 'changenotice__nationwide__yearly' not in keys
   assert 'question__nationwide__weekly' not in keys
   assert not any(k.startswith('question__廊坊') for k in keys)
   # 已停用类型仍不产出
@@ -98,6 +102,8 @@ def test_switch_on():
     assert f'{ticket}__nationwide__monthly' in keys, ticket
   assert 'question__nationwide__yearly' in keys
   assert 'question__nationwide__monthly' in keys
+  # 变更分析（合并版）年度 key 随门控打开
+  assert 'changenotice__nationwide__yearly' in keys
   assert not any(k.startswith('question__廊坊') for k in keys)
   # 已停用类型仍不产出
   assert not any(k.startswith(('change__', 'supplier__')) for k in keys)

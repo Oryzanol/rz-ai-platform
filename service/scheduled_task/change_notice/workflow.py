@@ -19,7 +19,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from config.redis_conn import redis_manager
@@ -66,6 +66,22 @@ def today_window(now: datetime | None = None) -> dict:
     'start': start, 'end': current,
     'start_s': int(start.timestamp()), 'end_s': int(current.timestamp()),
     'key': start.strftime('%Y-%m-%d'), 'label': start.strftime('%Y-%m-%d'),
+  }
+
+
+def window_from_day_key(day_str: str) -> dict | None:
+  """补跑用：`YYYY-MM-DD` → 当天 00:00 ~ 23:59:59 窗口（历史日形态）；非法 None。"""
+  try:
+    day = date.fromisoformat((day_str or '').strip())
+  except ValueError:
+    return None
+  start = datetime(day.year, day.month, day.day, tzinfo=_TZ)
+  end = start + timedelta(days=1) - timedelta(seconds=1)
+  key = day.isoformat()
+  return {
+    'start': start, 'end': end,
+    'start_s': int(start.timestamp()), 'end_s': int(end.timestamp()),
+    'key': key, 'label': key,
   }
 
 
@@ -668,11 +684,14 @@ async def _notify_outcome(task, run, status, final_text: str, error: str) -> Non
     )
 
 
-async def run_change_notice_task(task) -> None:
-  """跑一期每日变更统计。**不抛异常**（全部落库），成败由运行记录与通知体现。"""
+async def run_change_notice_task(task, window=None) -> None:
+  """跑一期每日变更统计。**不抛异常**（全部落库），成败由运行记录与通知体现。
+
+  `window`（可选，`today_window` 同形 dict）用于按原期号补跑：给了就只用它。
+  """
   run_id = uuid.uuid4().hex
   thread_id = f'rz-agent-sched-{task.task_id}-{run_id}'
-  window = today_window()
+  window = window or today_window()
   run = await repo.create_run(task.task_id, run_id=run_id, thread_id=thread_id,
                               preset_key=task.template_id, period_key=window['key'],
                               period_label=window['label'])

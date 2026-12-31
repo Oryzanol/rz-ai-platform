@@ -315,6 +315,15 @@ class Settings(BaseSettings):
   # 槽位租约：DistributedSemaphore 是 INCR/DECR 计数、无过期，worker 被 kill 会永久漏一个槽位。
   # 给计数键加 TTL 让泄漏自愈（须大于单次运行时长上限：报告含重试最长约 15–20 分钟）。
   SCHEDULED_TASK_SLOT_LEASE_TTL: int = 1800
+  # 运行心跳租约（秒）：run 执行期间每 TTL/3 续期一次，进程被 kill 后 ≤TTL 过期，
+  # 调度器据此判断「这个 run 是否还有活着的进程在跑」（见 run_lease.py）。
+  SCHEDULED_TASK_RUN_LEASE_SECONDS: int = 120
+  # 判陈旧宽限（秒，须 > 运行租约 TTL）：pending/running 且 triggered_at 早于
+  # now-宽限 且无心跳的 run 会被清扫标 failed，并对确定性预设按原期号补跑一次。
+  SCHEDULED_TASK_STALE_GRACE_SECONDS: int = 180
+  # 优雅停机等在飞定时任务的秒数（超时则 cancel，下次启动靠清扫自愈）；
+  # 须小于 deploy/docker-compose.yaml 的 backend.stop_grace_period（4m）。
+  SCHEDULED_TASK_SHUTDOWN_WAIT_SECONDS: int = 180
   SCHEDULED_TASK_TIMEZONE: str = 'Asia/Shanghai'
   # 预设报告失败的通知接收人（逗号分隔 rz user_id）。预设的 created_by='system'，
   # 原来的 create_notification 直接发给它 → 任何登录用户都看不到（通知黑洞）：
@@ -828,6 +837,9 @@ class Settings(BaseSettings):
   # 工单服务基地址（2026-10-26 对方把工单接口整体迁到这里：/wiporder/*、/pending/list/v1、
   # /company/user/{uid}；认证与 mgmt 同一套 token+Deptid，不再用 pen 的 Bearer 人员 token）。
   MGMT_TICKET_BASE_URL: str = 'https://ticket-api.ddbes.com'
+  # 工单详情取数（fetch_row_details）并发上限。2026-12-23 对新 ticket-api 实测并发
+  # 8/16/32 全部成功、无限流（旧 pen host 的「同账号同接口 1 在途」限制未复现）；保守设 8。
+  MGMT_DETAIL_CONCURRENCY: int = 8
   MGMT_PEN_TOKEN_TTL: int = 3600       # pen 人员 token 缓存秒数（失效由 401 重登兜底）
   MGMT_PASSWORD_KEY: str = ''          # 认证中心密码加密 Fernet 密钥（空则从 JWT_PRIVATE_KEY 派生）
   MGMT_DEFAULT_PASSWORD: str = '666666'  # 未绑定用户的默认 mgmt 账号密码（默认平台账号）
@@ -839,6 +851,17 @@ class Settings(BaseSettings):
   # power_user（全功能用户）= ai:chat/agent/knowledge/risk/fire_safety/video；
   # 仍**不含** scheduled_task:manage（定时任务）与 system:admin（系统管理）——那两个只有 admin 有。
   MGMT_SSO_DEFAULT_ROLE: str = 'power_user'
+
+  # 票据单点登录（其他系统跳转免登，见 docs/features/sso-ticket-jump.md）
+  # 对方后台用 X-API-Key 调 /api/v1/integrations/sso/ticket 签发一次性 ticket，
+  # 浏览器带 ticket 打开 /sso，前端调 /api/v1/auth/ticket-login 换 JWT。
+  SSO_TICKET_ENABLED: bool = False        # 总开关，默认关闭
+  SSO_TICKET_TTL_SECONDS: int = 60        # 一次性票据有效期（秒）
+  # 只允许这些 key 调 /api/v1/integrations/sso/*（逗号分隔）；为空时回退 INTEGRATION_API_KEYS。
+  # 目的：票据签发能按任意手机号冒充用户，不该和红外/报告共用同一把 key。
+  SSO_TICKET_API_KEYS: str = ''
+  # 平台内网入口地址（如 http://10.100.17.151），用来拼返回给对方的 login_url
+  SSO_ENTRY_BASE_URL: str = ''
 
   # ==================== 文档更新检查（月度 sha256 快照） ====================
   # 默认按「部门共享文档」逐部门检查 25 条月度项（部门 × 项矩阵），每月 10 日跑一期。
@@ -949,6 +972,7 @@ class Settings(BaseSettings):
   INTEGRATION_API_INFRARED_STALE_SECONDS: int = 1800     # 读侧判断任务中断
 
   # ==================== 应急演练记录合规审查 ====================
+
   # 取每个演练周的 4 份班组 PDF（扫描件）→ 云端 MinerU OCR → 检索知识库 EOP →
   # LLM 比对 → 结构化合规结论。只需 MGMT_* 与 MINERU_* 已配好，本组默认关闭。
   DRILL_AUDIT_ENABLED: bool = False

@@ -137,7 +137,15 @@ def _cached_verdict(period_key: str | None, latest: dict | None, previous: dict 
   sid = str((latest or {}).get('snapshot_id') or '')
   if not sid:                       # 无快照（如无 latest）不缓存
     return evaluate(latest, previous, now=now)
-  key = f'{period_key or "latest"}|{sid}|{(previous or {}).get("period_key") or ""}'
+  prev = previous or {}
+  # 覆盖保存会**保留原 snapshot_id**（store.save），故 key 必须再带 updated_at/taken_at：
+  # 否则同期补跑/单部门刷新落库后仍命中旧 verdict（2026-12-23 实测「跑完页面没变化」的根因）。
+  key = '|'.join([
+    period_key or 'latest', sid,
+    str(latest.get('updated_at') or latest.get('taken_at') or ''),
+    str(prev.get('period_key') or ''),
+    str(prev.get('updated_at') or prev.get('taken_at') or ''),
+  ])
   hit = _VERDICT_CACHE.get(key)
   if hit and time.time() - hit[0] < _VERDICT_TTL:
     return hit[1]

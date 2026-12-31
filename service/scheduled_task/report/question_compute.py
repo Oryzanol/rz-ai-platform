@@ -34,7 +34,7 @@ try:
     _week_rates, _week_series, _year_repeat_block,
     _LAG_SCORE_BANDS, _entry_lag_block, _num,
     _delta_text, _matrix_counts, _mom_attribution, _mom_top, _pct, _pct_text,
-    _peak_day_extras, _period_text, _prev_label, _repeat_problems, _scale_score,
+    _park_labeled, _peak_day_extras, _period_text, _prev_label, _repeat_problems, _scale_score,
     _stacked_barh, _top_card,
     _window_trend,
   )
@@ -524,6 +524,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   cur, missing_start, out_of_window, fallback_n = _scope(df_cur, window, 'cur')
   prev, _, _, _ = _scope(df_prev, window, 'prev')
   cur, prev = _normalize_names(cur), _normalize_names(prev)
+  cur, prev = _park_labeled(cur), _park_labeled(prev)
   total, prev_total = int(len(cur)), int(len(prev))
 
   cur_days = _day_of(cur['occurrenceTime']) if 'occurrenceTime' in cur.columns \

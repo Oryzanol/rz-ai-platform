@@ -232,6 +232,32 @@ class UserService:
     logger.info('SSO 自动创建用户 phone=%s role=%s', phone, default_role)
     return user['user_id']
 
+  async def create_user_from_ticket(self, phone: str, default_role: str) -> str:
+    """票据单点登录自动创建 rz 用户：直接 ACTIVE + 默认角色。
+
+    与 create_user_from_mgmt 的区别：不写 mgmt 绑定/档案字段（没有验证过 mgmt 密码）。
+    """
+    now = datetime.now()
+    user = {
+      'user_id': uuid.uuid4().hex,
+      'phone': phone,
+      'name': '',
+      'email': None,
+      'company': None,
+      'user_type': UserType.INTERNAL.value,
+      'status': UserStatus.ACTIVE.value,
+      'roles': [default_role] if default_role else [],
+      'permissions': [],
+      'password_hash': '',
+      'password_salt': '',
+      'created_at': now,
+      'last_login_at': None,
+      'last_login_ip': '',
+    }
+    await self.users.insert_one(user)
+    logger.info('票据 SSO 自动创建用户 phone=%s role=%s', phone, default_role)
+    return user['user_id']
+
   async def enrich_user_from_mgmt(self, user_id: str, phone: str) -> None:
     """注册时一次性档案同步：默认密码拉 mgmt 档案回写（失败静默，不阻塞注册）。
 

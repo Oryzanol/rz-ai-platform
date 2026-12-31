@@ -1,0 +1,12 @@
+# Grafana 仪表盘自动装载（provisioning）：目录里的 JSON 随容器启动加载，不用手点界面。
+apiVersion: 1
+
+providers:
+  - name: rz
+    orgId: 1
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 60
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards

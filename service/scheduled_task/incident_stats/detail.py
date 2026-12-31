@@ -50,7 +50,8 @@ def build_events(start_s: int, end_s: int, cluster_prefix: str | None = None,
     if not row:
       continue
     row = build._sanitize_row(row)
-    items = sorted(group['reports'], key=lambda r: r.get('create_time') or 0)
+    items = sorted(group['reports'] + list(group.get('progress') or []),
+                   key=lambda r: r.get('create_time') or 0)
     text = '\n'.join(r.get('text') or '' for r in items)
     title = _title(row, items)
     # 展示时刻：发生时间是推测值时统计表会留空，退回速报/首报时刻

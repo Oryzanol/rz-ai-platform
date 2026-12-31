@@ -5,15 +5,18 @@
 会话级 `artifact_urls`，改写成集成命名空间下的下载地址。
 """
 
+import asyncio
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from api.v1.integrations.common import IntegrationError, handle_errors
 from service.scheduled_task import report_templates as report_tpl
 from service.scheduled_task import report_views
 from service.scheduled_task import repository as tasks_repo
+from service.scheduled_task.report import pdf_watermark
 
 router = APIRouter(prefix='/reports')
 
@@ -105,8 +108,16 @@ async def download_artifact(run_id: str, filename: str):
   path = tasks_repo.resolve_artifact_path(run, filename)
   if path is None:
     raise IntegrationError('not_found', '产物不存在')
-  return FileResponse(
-    path,
-    filename=report_views.download_name(task, filename, path),
-    headers={'Cache-Control': 'no-store, max-age=0'},
-  )
+  if path.suffix.lower() != '.pdf':
+    return FileResponse(
+      path,
+      filename=report_views.download_name(task, filename, path),
+      headers={'Cache-Control': 'no-store, max-age=0'},
+    )
+  # 对外接口无登录人：只叠静态水印（不带下载人身份）
+  data = await asyncio.to_thread(pdf_watermark.watermark_pdf, path)
+  name = report_views.download_name(task, filename, path)
+  return Response(content=data, media_type='application/pdf', headers={
+    'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name)}",
+    'Cache-Control': 'no-store, max-age=0',
+  })

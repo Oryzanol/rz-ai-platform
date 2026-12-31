@@ -14,12 +14,13 @@
 import bisect
 import json
 import logging
+import re
 
-from service.scheduled_task.report.common import _pct
+from service.scheduled_task.report.common import _pct, park_label_of
 
 logger = logging.getLogger(__name__)
 
-HANDLER_MIN_N = 2          # 经常超时：超时单数 ≥ 2 才入表
+HANDLER_MIN_N = 10         # 经常超时：超时单数 ≥ 10 才入表（两单就入表等于列全部人）
 COVERAGE_THRESHOLD = 0.9   # 详情覆盖率 ≥ 90% 才给「承办总数 / 超时率」
 MIN_SUMMARY_SAMPLES = 3    # 可归集进展的详情 < 3 条 → 跳过 AI
 _SUMMARY_FIELD_MAX = 800   # 单条故障进展截断
@@ -39,58 +40,99 @@ def _detail_rows(details: dict) -> list[dict]:
   return [r for r in ((details or {}).get('rows') or []) if not r.get('error')]
 
 
-def _handler_of(details: dict) -> dict[str, str]:
-  """ticketNo → 受理人（仅详情取到且受理人非空的行）。"""
-  out = {}
+_UNIT_MARKERS = ('监控大厅', '中控室', '数据中心', '分部', '机房', '园区')
+_CJK_NAME = re.compile(r'^[\u4e00-\u9fff]{2,4}$')
+
+
+def _split_handlers(text: str) -> list[str]:
+  """把自由文本受理人拆成去重后的 token 列表（切分 + 去尾随数字）。"""
+  out: list[str] = []
+  for part in re.split(r'[、/，,;；\s]+', str(text or '')):
+    tok = re.sub(r'\d+$', '', part.strip())
+    if tok and tok not in out:
+      out.append(tok)
+  return out
+
+
+def _is_person(token: str) -> bool:
+  """是否为可归因的个人姓名：值守单元（含机构字样）不算，其余 2–4 汉字或带「·」算。"""
+  if any(m in token for m in _UNIT_MARKERS):
+    return False
+  if '·' in token:
+    return True
+  return bool(_CJK_NAME.match(token))
+
+
+def _row_key(item: dict) -> str:
+  """详情/超时清单行的身份键：优先 `ticketId`（同编号多单各算一单），缺省回退 `ticketNo`。"""
+  tid = str((item or {}).get('ticketId') or '').strip()
+  if tid:
+    return tid
+  return str((item or {}).get('ticketNo') or '').strip()
+
+
+def _handler_tokens(details: dict) -> dict[str, tuple[list[str], list[str]]]:
+  """记录键 → (人名 tokens, 值守单元 tokens)（仅详情取到且受理人非空的行）。"""
+  out: dict[str, tuple[list[str], list[str]]] = {}
   for row in _detail_rows(details):
-    no = str(row.get('ticketNo') or '').strip()
-    handler = str((row.get('fields') or {}).get('受理人') or '').strip()
-    if no and handler:
-      out[no] = handler
+    key = _row_key(row)
+    raw = str((row.get('fields') or {}).get('受理人') or '').strip()
+    if not key or not raw:
+      continue
+    tokens = _split_handlers(raw)
+    out[key] = ([t for t in tokens if _is_person(t)],
+                [t for t in tokens if not _is_person(t)])
   return out
 
 
 def _detail_ticket_nos(details: dict) -> set[str]:
-  return {str(r.get('ticketNo') or '').strip() for r in _detail_rows(details)
-          if str(r.get('ticketNo') or '').strip()}
+  return {_row_key(r) for r in _detail_rows(details) if _row_key(r)}
 
 
 def _detail_counts(details: dict) -> dict[str, int]:
-  """受理人 → 其全部详情单量（算超时率的分母）。"""
+  """人名 → 其全部详情单量（算超时率的分母；多人串按人各计 1）。"""
   counts: dict[str, int] = {}
-  for row in _detail_rows(details):
-    handler = str((row.get('fields') or {}).get('受理人') or '').strip()
-    if handler:
-      counts[handler] = counts.get(handler, 0) + 1
+  for persons, _units in _handler_tokens(details).values():
+    for p in persons:
+      counts[p] = counts.get(p, 0) + 1
   return counts
 
 
 def build_handlers(stats: dict, details: dict) -> dict:
   """超时单 × 详情受理人 → 经常超时的接单人表。
 
+  受理人是自由文本（多人串 / 值守单元 / 尾随数字），按 token 拆开：人名进 `rows`、
+  值守单元单列 `non_person`（非个人，不计入接单人）；同一单多人各计 1 次。
   只统计**能归因到受理人**的超时单；详情有行但受理人字段为空的归「未标注」，
   详情根本没取到的既不归因、也不进「未标注」（那是没查，不是没填）。
-  详情覆盖率 = 可归因超时单 / 超时单总数；≥90% 才给「承办总数 / 超时率」，否则只给超时单数。
+  详情覆盖率 = 有受理人（人名/值守单元）的超时单数 / 超时单总数；≥90% 才给
+  「承办总数 / 超时率」，否则只给超时单数。
   """
   overdue = _overdue_list(stats)
   n = len(overdue)
   if not n:
-    return {'rows': [], 'coverage': 0.0, 'annotated': False, 'overdue_n': 0}
+    return {'rows': [], 'non_person': [], 'coverage': 0.0,
+            'annotated': False, 'overdue_n': 0, 'person_n': 0, 'min_n': HANDLER_MIN_N}
 
-  handler_of = _handler_of(details)
+  tokens_by_no = _handler_tokens(details)
   has_detail = _detail_ticket_nos(details)
   counts: dict[str, int] = {}
+  unit_counts: dict[str, int] = {}
   empties = 0
+  matched_n = 0
   for row in overdue:
-    no = str(row.get('ticketNo') or '').strip()
-    handler = handler_of.get(no)
-    if handler:
-      counts[handler] = counts.get(handler, 0) + 1
-    elif no in has_detail:
+    key = _row_key(row)
+    persons, units = tokens_by_no.get(key, ([], []))
+    if persons or units:
+      matched_n += 1
+      for p in persons:
+        counts[p] = counts.get(p, 0) + 1
+      for u in units:
+        unit_counts[u] = unit_counts.get(u, 0) + 1
+    elif key in has_detail:
       empties += 1
 
-  matched = sum(counts.values())
-  coverage = round(matched / n, 3)
+  coverage = round(matched_n / n, 3)
   annotated = coverage >= COVERAGE_THRESHOLD
   totals = _detail_counts(details) if annotated else {}
 
@@ -103,7 +145,12 @@ def build_handlers(stats: dict, details: dict) -> dict:
   rows.sort(key=lambda r: (-r['overdue_n'], r['handler']))
   if empties >= HANDLER_MIN_N:
     rows.append({'handler': _UNANNOTATED, 'overdue_n': empties, 'total': None, 'rate': None})
-  return {'rows': rows, 'coverage': coverage, 'annotated': annotated, 'overdue_n': n}
+  non_person = [{'unit': u, 'overdue_n': c}
+                for u, c in unit_counts.items() if c >= HANDLER_MIN_N]
+  non_person.sort(key=lambda r: (-r['overdue_n'], r['unit']))
+  return {'rows': rows, 'non_person': non_person,
+          'coverage': coverage, 'annotated': annotated, 'overdue_n': n,
+          'person_n': len(counts), 'min_n': HANDLER_MIN_N}
 
 
 def _has_usable_text(fields: dict) -> bool:
@@ -145,17 +192,16 @@ def _summary_samples(stats: dict, details: dict) -> list[dict]:
 
   每条含故障名称 + 处置时间线 + 处置进展原文，按总预算截断。
   """
-  by_no = {str(r.get('ticketNo') or '').strip(): (r.get('fields') or {})
-           for r in _detail_rows(details)}
+  by_no = {_row_key(r): (r.get('fields') or {}) for r in _detail_rows(details)}
   useful = [r for r in _overdue_list(stats)   # 已按时长降序（见 breakdown_compute._overdue_rows）
-            if _has_usable_text(by_no.get(str(r.get('ticketNo') or '').strip()) or {})]
+            if _has_usable_text(by_no.get(_row_key(r)) or {})]
   if len(useful) > _SUMMARY_MAX_TICKETS:
     useful = _stratified_pick(useful, _SUMMARY_MAX_TICKETS)
   samples = []
   budget = _SUMMARY_BUDGET
   for row in useful:
     no = str(row.get('ticketNo') or '').strip()
-    fields = by_no.get(no) or {}
+    fields = by_no.get(_row_key(row)) or {}
     progress = ' / '.join(p for p in (
       str(fields.get('处置过程') or '').strip(),
       str(fields.get('原因分析') or '').strip(),
@@ -253,20 +299,172 @@ async def summarize(stats: dict, details: dict) -> dict:
   return _parse_summary(raw)
 
 
+# ── 超时集中度 + 个人/外部原因归类（年度故障专用）────────────────────────────
+# 原因桶固定顺序；关键词**首命中**归类（至今未关单 → 流程 → 外部等待 → 现场处置），
+# 无可用文本/未命中一律「未标注」（不臆造）。语义词与 `_SYSTEM` 的四类表述对齐。
+_CAUSE_ORDER = ('实际处置耗时较长', '等待外部支持', '处置完成未及时关单', '至今未关单', '未标注')
+_CAUSE_RULES = (
+  ('至今未关单', ('至今未', '尚未关单', '仍未关单', '仍在处理', '处理中')),
+  ('处置完成未及时关单', ('未及时关单', '未关单', '未闭环', '未及时关闭', '具备关单')),
+  ('等待外部支持', ('厂家', '维保', '外协', '备件', '备品', '供应商', '审批',
+                  '观察期', '到货', '外委', '原厂')),
+  ('实际处置耗时较长', ('更换', '维修', '排查', '紧固', '加氟', '测试', '校准',
+                      '拆卸', '安装', '接线', '逐个', '检修')),
+)
+_CAUSE_NOTES = {
+  '实际处置耗时较长': '现场排查/维修/更换本身耗时，属正常运行处置',
+  '等待外部支持': '等备件/厂家/外协/审批，属外部原因，非接单人处置不力',
+  '处置完成未及时关单': '已具备关单条件却未及时关单，属流程问题',
+  '至今未关单': '超时后至今仍未关单',
+  '未标注': '详情未说明具体原因',
+}
+_CAUSE_PHRASES = {
+  '实际处置耗时较长': '超时主因是现场实际处置耗时较长（排查/维修/更换本身耗时），占 {pct}%',
+  '等待外部支持': '超时主因是等待外部支持（等备件/厂家/外协/审批），占 {pct}%，非接单人处置不力',
+  '处置完成未及时关单': '超时主因是处置完成未及时关单（流程问题），占 {pct}%',
+  '至今未关单': '超时主因是至今未关单，占 {pct}%',
+}
+
+
+def _cause_of(text: str) -> str:
+  """超时原因首命中归类：按 `_CAUSE_RULES` 顺序首个命中桶，否则「未标注」。"""
+  t = str(text or '')
+  if not t.strip():
+    return _UNANNOTATED
+  for bucket, kws in _CAUSE_RULES:
+    if any(k in t for k in kws):
+      return bucket
+  return _UNANNOTATED
+
+
+def _detail_text_by_no(details: dict) -> dict[str, str]:
+  """记录键 → 详情四字段拼接文本（供原因归类）。"""
+  out: dict[str, str] = {}
+  for row in _detail_rows(details):
+    key = _row_key(row)
+    if not key:
+      continue
+    f = row.get('fields') or {}
+    out[key] = ' '.join(str(f.get(k) or '') for k in
+                        ('处置过程', '原因分析', '处置总结', '处置时间线'))
+  return out
+
+
+def _concentration(counts: dict[str, int], key: str, total: int) -> dict:
+  """计数映射 → `{rows:[{key,overdue_n,pct}], top_pct}`（按单量降序、Top3 累计占比）。"""
+  rows = [{key: name, 'overdue_n': c, 'pct': _pct(c, total)}
+          for name, c in counts.items()]
+  rows.sort(key=lambda r: (-r['overdue_n'], r[key]))
+  top3 = sum(r['overdue_n'] for r in rows[:3])
+  return {'rows': rows, 'top_pct': _pct(top3, total)}
+
+
+def _breakdown_conclusion(n: int, cause_rows: list[dict], by_park: dict,
+                          by_dept: dict, attributed_pct) -> str:
+  """确定性 1~2 句结论：超时主因（是否个人处置不力）+ 园区/部门集中度 + 归因覆盖。"""
+  parts: list[str] = []
+  main = None
+  for r in cause_rows:
+    if r['bucket'] == _UNANNOTATED:
+      continue
+    if main is None or r['overdue_n'] > main['overdue_n']:
+      main = r
+  if main and main['bucket'] in _CAUSE_PHRASES:
+    parts.append(_CAUSE_PHRASES[main['bucket']].format(pct=main['pct']))
+  dept_rows = by_dept.get('rows') or []
+  if dept_rows and dept_rows[0].get('dept') != _UNANNOTATED:
+    top = dept_rows[0]
+    parts.append(f'超时单最集中的部门是{top["dept"]}（{top["overdue_n"]} 单，占 {top["pct"]}%）')
+  park_rows = by_park.get('rows') or []
+  if len(park_rows) > 1 and park_rows[0].get('park') != _UNANNOTATED:
+    top = park_rows[0]
+    parts.append(f'园区集中度最高的是{top["park"]}（{top["overdue_n"]} 单，占 {top["pct"]}%）')
+  if not parts:
+    return ''
+  text = '；'.join(parts) + '。'
+  if attributed_pct is not None and attributed_pct < 50:
+    text += f'仅 {attributed_pct}% 的超时单详情说明了原因，其余未标注。'
+  return text
+
+
+def build_breakdown(stats: dict, details: dict) -> dict:
+  """超时单的园区/部门集中度 + 个人/外部原因归类 + 确定性结论（纯函数、零 I/O）。
+
+  园区/部门取自超时清单行（`company` 经 `park_label_of` 转短名、单园区空则回退
+  `window['scope']`；`dc` 部门名），空归「未标注」；占比分母＝超时单总数。
+  原因取超时单详情四字段文本首命中归类（`_CAUSE_RULES`），无文本/未命中归「未标注」。
+  每桶带 ≤3 个代表单编号；`attributed_pct` 为可归因（非未标注）占比。
+  """
+  overdue = _overdue_list(stats)
+  n = len(overdue)
+  if not n:
+    return {'available': False}
+  scope = str(((stats or {}).get('window') or {}).get('scope') or '').strip()
+  park_counts: dict[str, int] = {}
+  dept_counts: dict[str, int] = {}
+  nested: dict[str, dict[str, int]] = {}
+  for row in overdue:
+    park = park_label_of(row.get('company')) or scope or _UNANNOTATED
+    park_counts[park] = park_counts.get(park, 0) + 1
+    dept = str(row.get('dc') or '').strip() or _UNANNOTATED
+    dept_counts[dept] = dept_counts.get(dept, 0) + 1
+    dept_map = nested.setdefault(park, {})
+    dept_map[dept] = dept_map.get(dept, 0) + 1
+  by_park = _concentration(park_counts, 'park', n)
+  by_dept = _concentration(dept_counts, 'dept', n)
+  by_park_dept = {'rows': [
+    {'park': park, 'overdue_n': c, 'pct': _pct(c, n),
+     'depts': [{'dept': d, 'overdue_n': dc, 'pct': _pct(dc, n)}
+               for d, dc in sorted(nested[park].items(),
+                                   key=lambda kv: (-kv[1], kv[0]))]}
+    for park, c in sorted(park_counts.items(), key=lambda kv: (-kv[1], kv[0]))]}
+
+  texts = _detail_text_by_no(details)
+  cause_counts: dict[str, int] = {b: 0 for b in _CAUSE_ORDER}
+  samples: dict[str, list[str]] = {b: [] for b in _CAUSE_ORDER}
+  attributed = 0
+  for row in overdue:
+    no = str(row.get('ticketNo') or '').strip()
+    bucket = _cause_of(texts.get(_row_key(row), ''))
+    cause_counts[bucket] += 1
+    if bucket != _UNANNOTATED:
+      attributed += 1
+    if len(samples[bucket]) < 3 and no:
+      samples[bucket].append(no)
+  cause_rows = [{'bucket': b, 'overdue_n': cause_counts[b], 'pct': _pct(cause_counts[b], n),
+                 'note': _CAUSE_NOTES[b], 'samples': samples[b]}
+                for b in _CAUSE_ORDER if cause_counts[b]]
+  causes = {'rows': cause_rows, 'attributed_n': attributed,
+            'attributed_pct': _pct(attributed, n)}
+  conclusion = _breakdown_conclusion(n, cause_rows, by_park, by_dept,
+                                     causes['attributed_pct'])
+  return {'available': True, 'overdue_n': n, 'by_park': by_park,
+          'by_dept': by_dept, 'by_park_dept': by_park_dept,
+          'causes': causes, 'conclusion': conclusion}
+
+
 async def analyze(stats: dict, details: dict) -> dict:
   """编排：接单人统计（确定性）+ 进展归纳（LLM）；单段失败各自降级，整体 fail-open。"""
   try:
     handlers = build_handlers(stats, details)
   except Exception as exc:  # noqa: BLE001
     logger.warning('超时接单人统计失败：%s', str(exc)[:200])
-    handlers = {'rows': [], 'coverage': 0.0, 'annotated': False, 'overdue_n': 0}
+    handlers = {'rows': [], 'non_person': [], 'coverage': 0.0,
+                'annotated': False, 'overdue_n': 0, 'person_n': 0,
+                'min_n': HANDLER_MIN_N}
   try:
     summary = await summarize(stats, details)
   except Exception as exc:  # noqa: BLE001
     logger.warning('超时单进展归纳失败：%s', str(exc)[:200])
     summary = {}
+  try:
+    breakdown = build_breakdown(stats, details)
+  except Exception as exc:  # noqa: BLE001
+    logger.warning('超时集中度/原因归类失败：%s', str(exc)[:200])
+    breakdown = {'available': False}
   rows_n = len((summary or {}).get('rows') or [])
   if handlers.get('rows') or rows_n or (summary or {}).get('summary'):
     logger.info('超时分析：接单人 %d 行（覆盖率 %.0f%%），进展归纳 %d 单',
                 len(handlers.get('rows') or []), handlers.get('coverage', 0) * 100, rows_n)
-  return {'handlers': handlers, 'summary': summary, 'available': True}
+  return {'handlers': handlers, 'summary': summary, 'breakdown': breakdown,
+          'available': True}

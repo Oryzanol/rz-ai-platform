@@ -15,6 +15,7 @@
 - `executeEndTime < executeStartTime` 的脏数据实测存在 → 不算有效实施，计入 `invalid_exec_n`。
 """
 
+import ast
 import json
 from pathlib import Path
 
@@ -26,10 +27,13 @@ try:
     CHART_MIN_ROWS, _add_compare, _all_ticket_nos, _bar_width, _build_scorecard,
     _counts_by_label,
     _date_axis, _day_str, _delta_text, _dumbbell, _donut,
+    _draw_mix_comp, _draw_month_rates, _draw_month_trend,
     _draw_rhythm, _draw_scorecard, _emit, _human_minutes, _int_ticks, _legend_below,
     _level_palette, _ordered_colors,
-    _matrix_counts, _month_rhythm, _mom_attribution, _mom_top,
-    _park_level_extras, _parse_accept, _pct, _pct_text, _rate_score, _scale_score,
+    _matrix_counts, _mix_composition, _mix_shift, _month_rates, _month_rhythm, _month_series,
+    _mom_attribution, _mom_top,
+    _park_labeled, _park_level_extras, _parse_accept, _pct, _pct_text, _period_text,
+    _quarter_series, _rate_score, _scale_score,
     _stacked_barh, _timeout_tiers, _top_card, _window_trend,
   )
 except ImportError:      # 沙箱：名字已随 common 源码注入
@@ -88,6 +92,112 @@ def _score_inputs(df: pd.DataFrame, window: dict) -> dict:
     'open_rate': open_block['rate'],
     'reject_rate': _pct(reject_n, total),
     'emergency_rate': _pct(em_n, total),
+  }
+
+
+def _change_rate_specs(df: pd.DataFrame, window: dict) -> list:
+  """年度各月率值（3 条线）；口径与 _score_inputs / _schedule_block 等同源。"""
+  def _emergency(sub):
+    return _pct(int((_type_series(sub) == '紧急变更').sum()), len(sub))
+
+  def _on_time(sub):
+    return _schedule_block(sub, _timing(sub), _type_series(sub))['on_time_rate']
+
+  def _approve_timeout(sub):
+    return _approve_block(sub, 'checkBeginApprove')['timeout_rate']
+
+  return [('紧急变更占比', _emergency), ('按时完成率', _on_time),
+          ('审批超时率', _approve_timeout)]
+
+
+def _change_mix_shift_inputs(cur: pd.DataFrame, prev: pd.DataFrame, level: list,
+                             park: list, specialty: list) -> list:
+  """年度结构占比迁移（本年 vs 去年）的行输入；去年同口径重算。"""
+  def _type_rows(frame):
+    counts = _type_series(frame).value_counts().to_dict()
+    rows = []
+    for label in list(CHANGE_TYPE_LABEL.values()) + [_UNKNOWN]:
+      n = int(counts.get(label, 0))
+      if label == _UNKNOWN and not n:
+        continue
+      rows.append({'label': label, 'count': n})
+    return rows
+
+  prev_level = (_counts_by_label(_num(prev, 'ticketType'), LEVEL_LABEL)
+                if 'ticketType' in prev.columns else [])
+  prev_park = ([{'name': str(k), 'count': int(v)}
+                for k, v in prev['companyName'].value_counts().items()]
+               if 'companyName' in prev.columns else [])
+  prev_spec = (_counts_by_label(prev['specialty'], SPECIALTY_LABEL)
+               if 'specialty' in prev.columns else [])
+  return [
+    ('变更类型', _type_rows(cur), _type_rows(prev)),
+    ('变更等级', [{'label': r['label'], 'count': r['count']} for r in level],
+     prev_level),
+    ('园区', [{'name': r['name'], 'count': r['count']} for r in park], prev_park),
+    ('专业', [{'label': r['label'], 'count': r['count']} for r in specialty],
+     prev_spec),
+  ]
+
+
+def _window_metrics(df: pd.DataFrame) -> dict:
+  """年度专属：计划/实际跨天率 + 实际时长/计划时长 窗口利用率（仅实际完成单）。"""
+  def _day(series):
+    return pd.to_datetime(pd.to_numeric(series, errors='coerce'), unit='ms',
+                          utc=True).dt.tz_convert('Asia/Shanghai').dt.date
+  ss, se = _num(df, 'scheduledStartTime'), _num(df, 'scheduledEndTime')
+  es, ee = _num(df, 'executeStartTime'), _num(df, 'executeEndTime')
+  plan_valid = ss.notna() & se.notna() & (se > ss)
+  plan_cross = plan_valid & (_day(ss) != _day(se))
+  act_valid = es.notna() & ee.notna() & (ee >= es)
+  act_cross = act_valid & (_day(es) != _day(ee))
+  both = plan_valid & act_valid
+  planned = (se - ss) / 60000.0
+  actual = (ee - es) / 60000.0
+  ratio = (actual / planned)[both]
+  within = (actual <= planned)[both]
+  return {
+    'plan_cross_n': int(plan_cross.sum()),
+    'plan_cross_base': int(plan_valid.sum()),
+    'plan_cross_rate': _pct(int(plan_cross.sum()), int(plan_valid.sum())),
+    'actual_cross_n': int(act_cross.sum()),
+    'actual_cross_base': int(act_valid.sum()),
+    'actual_cross_rate': _pct(int(act_cross.sum()), int(act_valid.sum())),
+    'util_p50': round(float(ratio.quantile(0.5)), 2) if len(ratio) else None,
+    'util_p90': round(float(ratio.quantile(0.9)), 2) if len(ratio) else None,
+    'within_n': int(within.sum()),
+    'within_base': int(len(within)),
+    'within_rate': _pct(int(within.sum()), int(len(within))) if len(within) else None,
+  }
+
+
+def _initiator_stats(df: pd.DataFrame) -> dict:
+  """年度专属：发起人分布（`initiator` 是含 name 的 Python 字面量 dict）。"""
+  if 'initiator' not in df.columns:
+    return {}
+  names = []
+  for raw in df['initiator'].astype(str):
+    txt = raw.strip()
+    name = ''
+    if txt.startswith('{'):
+      try:
+        obj = ast.literal_eval(txt)
+        if isinstance(obj, dict):
+          name = str(obj.get('name') or '').strip()
+      except (ValueError, SyntaxError):
+        name = ''
+    if name:
+      names.append(name)
+  if not names:
+    return {}
+  counts = pd.Series(names).value_counts()
+  total = len(names)
+  top = [{'name': str(k), 'count': int(v), 'pct': _pct(int(v), total)}
+         for k, v in counts.head(10).items()]
+  return {
+    'unique_n': int(len(counts)), 'total': total,
+    'top10': top,
+    'top10_share': _pct(int(sum(r['count'] for r in top)), total),
   }
 
 
@@ -602,9 +712,11 @@ def _detail_targets(df: pd.DataFrame, cur_types: pd.Series, timing: dict) -> lis
 
 def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> dict:
   """本期/上一期变更单 → 报告需要的全部统计（确定性，可单测）。"""
+  period = (window or {}).get('period')
   raw_cur = int(len(df_cur)) if df_cur is not None else 0
   cur, missing_start, out_of_window = _scope(df_cur, window, 'cur')
   prev, _, _ = _scope(df_prev, window, 'prev')
+  cur, prev = _park_labeled(cur), _park_labeled(prev)
   total, prev_total = int(len(cur)), int(len(prev))
 
   cur_days = _day_of(cur['scheduledStartTime']) if 'scheduledStartTime' in cur.columns \
@@ -723,7 +835,8 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   cur_scores = _scores(cur_m, prev_m['total'])
   prev_scores = _scores(prev_m, cur_m['total'])
   scorecard = _build_scorecard([
-    (dim, meaning, cur_scores[dim], prev_scores[dim]) for dim, meaning in _SCORE_DIMS
+    (dim, _period_text(period, meaning), cur_scores[dim], prev_scores[dim])
+    for dim, meaning in _SCORE_DIMS
   ], cur_raw=_score_raw(cur_m), prev_raw=_score_raw(prev_m))
 
   longest_actual = sorted(timing['actual'].items(), key=lambda kv: (-kv[1], str(kv[0])))[:3]
@@ -743,12 +856,14 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   }
 
   kpi = {
-    'total': {'value': str(total), 'sub': f'上一期 {prev_total} 单'},
+    'total': {'value': str(total),
+              'sub': _period_text(period, f'上一期 {prev_total} 单')},
     'daily_avg': {'value': f'{round(total / max(day_count, 1), 1)}',
                   'sub': f'覆盖 {day_count} 天'},
     'mom': {'value': (_delta_text(mom["delta"]) if prev_total else '—'),
             'sub': (_pct_text(mom['pct'], signed=True)
-                    if mom['pct'] is not None else '无上期基数')},
+                    if mom['pct'] is not None
+                    else _period_text(period, '无上期基数'))},
     'top_level': _top_card(level, '最多等级', '单'),
     'emergency': {'value': (f'{change_type["emergency_rate"]}%' if total else '—'),
                   'sub': f'紧急 {change_type["emergency_n"]} 单 · '
@@ -782,13 +897,23 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   if dept:
     out['dept'] = dept
   # 月报专属维度（周报**不写这两个键**，输出逐字不变）
-  if (window or {}).get('period') == 'monthly':
+  if period == 'monthly':
     out['rhythm'] = _month_rhythm(trend, window, '单')
     out['mom_top'] = _mom_top(
       {'level': level, 'park': park, 'specialty': specialty,
        'change_type': change_type},
       [('等级', 'level'), ('园区', 'park'), ('专业', 'specialty'),
        ('变更类型', 'change_type')])
+  elif period == 'yearly':
+    ms = _month_series(cur, prev, 'scheduledStartTime', window)
+    ms['rates'] = _month_rates(cur, 'scheduledStartTime',
+                               _change_rate_specs(cur, window), window)
+    out['month_series'] = ms
+    out['quarter_series'] = _quarter_series(cur, prev, 'scheduledStartTime', window)
+    out['mix_shift'] = _mix_shift(
+      _change_mix_shift_inputs(cur, prev, level, park, specialty),
+      prev_total=prev_total)
+    out['schedule']['window_metrics'] = _window_metrics(cur)
   return out
 
 
@@ -817,31 +942,73 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     return                                  # 样本 < CHART_MIN_ROWS：图表没有分布可言，章节用表格呈现
   colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
   _CUR, _PREV = colors[0], colors[1]
+  # 年度报告：图例/标签一律用「本年 / 去年」，周/月报保持「本期 / 上一期」逐字不变
+  yearly = (stats.get('window') or {}).get('period') == 'yearly'
+  cur_l, prev_l = ('本年', '去年') if yearly else ('本期', '上一期')
   # 图 0 综合评分（雷达：本期 vs 上一期；分数见第 2 章表格）
-  _draw_scorecard(stats.get('scorecard'), '00_scorecard', plt, rz_save)
+  _draw_scorecard(stats.get('scorecard'), '00_scorecard', plt, rz_save,
+                  cur_label=cur_l, prev_label=prev_l)
 
-  # 图 1 日趋势
-  fig, ax = plt.subplots()
-  ax.plot(range(len(stats['trend']['cur'])), stats['trend']['cur'], marker='o',
-          label='本期', color=_CUR)
-  ax.plot(range(len(stats['trend']['prev'])), stats['trend']['prev'], marker='o',
-          linestyle='--', label='上一期', color=_PREV)
-  _date_axis(ax, stats['trend']['labels'])
-  ax.set_xlabel('日期'), ax.set_ylabel('变更单量')
-  _int_ticks(ax)
-  _legend_below(ax)
-  _emit(fig, '01_trend', plt, rz_save)
+  # 图 1 日趋势（年度不出日趋势，改画各月本年 vs 去年 + 各月关键率值 + 结构占比变化）
+  if not yearly:
+    fig, ax = plt.subplots()
+    ax.plot(range(len(stats['trend']['cur'])), stats['trend']['cur'], marker='o',
+            label='本期', color=_CUR)
+    ax.plot(range(len(stats['trend']['prev'])), stats['trend']['prev'], marker='o',
+            linestyle='--', label='上一期', color=_PREV)
+    _date_axis(ax, stats['trend']['labels'])
+    ax.set_xlabel('日期'), ax.set_ylabel('变更单量')
+    _int_ticks(ax)
+    _legend_below(ax)
+    _emit(fig, '01_trend', plt, rz_save)
 
-  # 图 1b 月内周节奏（工作日 vs 周末 日均）：仅月报有数据，周报直接跳过
-  if stats.get('rhythm'):
-    _draw_rhythm(stats['rhythm'], '01b_month_rhythm', plt, rz_save)
+    # 图 1b 月内周节奏（工作日 vs 周末 日均）：仅月报有数据，周报直接跳过
+    if stats.get('rhythm'):
+      _draw_rhythm(stats['rhythm'], '01b_month_rhythm', plt, rz_save)
+
+  # 年度专属图（对标事件/故障年度）：各月单量走势 + 各月关键率值 + 等级结构占比变化
+  if yearly:
+    if stats.get('month_series'):
+      _draw_month_trend(stats['month_series'], '01b_month_trend', plt, rz_save, '单',
+                        enhance=True)
+      _draw_month_rates(stats['month_series'], '02c_month_rates', plt, rz_save,
+                        enhance=True)
+    # 图 8：各变更等级占比变化（百分点，本年 − 去年）发散条形图（替代两行 100% 堆叠条：
+    # 后者与大表格信息重复、也看不出「变化」）
+    ms_dim = ((stats.get('mix_shift') or {}).get('dims') or {}).get('变更等级') or []
+    diffs = [(r['项目'], r.get('占比变化')) for r in ms_dim
+             if r.get('占比变化') is not None]
+    if diffs:
+      names = [d[0] for d in diffs]
+      vals = [float(d[1]) for d in diffs]
+      fig, ax = plt.subplots(figsize=(8.2, max(2.6, 0.6 * len(names) + 1.6)))
+      ys = list(range(len(names)))[::-1]
+      ax.barh(ys, vals, height=_bar_width(len(names)),
+              color=_level_palette(names, rz_level or colors))
+      ax.set_yticks(ys)
+      ax.set_yticklabels(names)
+      ax.axvline(0, color='#9aa5b1', linewidth=0.8)
+      for y, v in zip(ys, vals):
+        ax.text(v + (0.15 if v >= 0 else -0.15), y, f'{v:+.1f}', va='center',
+                ha='left' if v >= 0 else 'right', fontsize=9, color='#333333')
+      lo, hi = min(vals + [0.0]), max(vals + [0.0])
+      pad = max(abs(lo), abs(hi), 1.0) * 0.3
+      ax.set_xlim(lo - pad, hi + pad)
+      ax.set_xlabel('占比变化（百分点，本年 − 去年）')
+      _emit(fig, '03b_mix_shift', plt, rz_save)
 
   # 图 2 变更等级分布（构成 ≤6 类 → 环形图；更多类别保留柱形）
   lv = stats['level']
   labels, counts = [r['label'] for r in lv], [r['count'] for r in lv]
   if len(labels) <= 6:
     fig, ax = plt.subplots(figsize=(4.8, 4.4))
-    _donut(ax, labels, counts, _level_palette(labels, rz_level or colors))
+    if yearly:
+      # 年度：图例带单量与占比、环心显示变更总量（对标故障年度）
+      donut_labels = [f"{r['label']} {r['count']} 单（{r['pct']}%）" for r in lv]
+      _donut(ax, donut_labels, counts, _level_palette(labels, rz_level or colors),
+             center=(f"{stats.get('total', 0)} 单", '变更总量'), ncol=2)
+    else:
+      _donut(ax, labels, counts, _level_palette(labels, rz_level or colors))
     # 环形图会填满整个画布（equal aspect），版面里比同章雷达图大一圈；留白让圆环
     # 只占画布中间约 3/4，观感与评分雷达图一致（用户 2026-11-26 要求「改小」）
     ax.set_xlim(-1.3, 1.3)
@@ -854,12 +1021,13 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     _int_ticks(ax)
   _emit(fig, '02_level', plt, rz_save)
 
-  # 图 3 各园区（本期 vs 上一期）；单园区报告没有园区维度 → 不出图（渲染层给"无可用数据"）
-  if stats['park']:
+  # 图 3 各园区（本期 vs 上一期）；年度不出（园区表已足够，避免与表重复）；单园区无园区维度
+  if stats['park'] and not yearly:
     fig, ax = plt.subplots()
     _dumbbell(ax, [p['name'] for p in stats['park']],
               [p['count'] for p in stats['park']],
-              [p['prev'] for p in stats['park']], colors)
+              [p['prev'] for p in stats['park']], colors,
+              cur_label=cur_l, prev_label=prev_l)
     _emit(fig, '03_park', plt, rz_save)
 
   # 图 4 各园区 × 变更等级结构（横向堆叠条）
@@ -913,23 +1081,20 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   _int_ticks(ax)
   _emit(fig, '08_delay_hist', plt, rz_save)
 
-  # 图 9 计划 vs 实际实施时长（**线性坐标**；对角线＝计划＝实际，点在下方＝实际更短）
-  # 用户 2026-10-29 明确要求改回线性：对数轴虽然能拉开 3 个数量级，但观感与其余图不一致。
+  # 图 9 计划 vs 实际实施时长（对角线＝计划＝实际，点在下方＝实际更短）。
+  # 坐标**分段压缩**（symlog：1 天内线性、以上按对数压缩）：原先线性轴按最长单（计划 706 天、
+  # 实际 273 天）定上限，99% 的点（实际中位 8 小时、计划中位 6.4 天）被压成左下角一团、
+  # 区分不出；现在 1 天内保持线性细节、超长单经压缩仍可见且不挤占主体。
   pts = stats['schedule'].get('scatter') or []
   if len(pts) >= 3:
     xs = [p[0] / 60.0 for p in pts]
     ys = [p[1] / 60.0 for p in pts]
-    hi = max(max(xs), max(ys)) * 1.05
-    # 按变更等级分组：同一等级同色，颜色与第 2 章「变更等级分布」环形图一致
+    hi = max(max(xs), max(ys)) * 1.12
+    # 按变更等级分组：同一等级同色，颜色与变更等级环形图一致；低风险先画、高风险在上层
     lv_order = [v for v in LEVEL_LABEL.values()] + ['未标注']
     lv_of = lambda p: p[2] if len(p) > 2 else '未标注'
     present = [v for v in lv_order if any(lv_of(p) == v for p in pts)]
     lv_color = dict(zip(present, _level_palette(present, rz_level or colors)))
-    # 画布用**默认 8.2×5.2**（与其余图同基准）。2026-10-29 用户先问「为什么是扁的」、
-    # 于是改成方形 + `set_aspect('equal')` 让对角线正好 45°；当天又反馈「太方了」并要求
-    # 「恢复到之前样子」→ 回宽画布。注意 `set_aspect('equal')` 与 tight bbox 一起用，
-    # 存出来的图**必然是正方形**（只改 figsize 无效），所以这里连同 aspect 一起去掉；
-    # 参考线仍画 [0, hi] 对角线，只是视觉角度不再是 45°（正文从未宣称是 45°）。
     fig, ax = plt.subplots()
     ax.plot([0, hi], [0, hi], linestyle='--', linewidth=1.0, color='#9aa7b4',
             label='计划＝实际', zorder=1)
@@ -937,22 +1102,29 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
       gx = [p[0] / 60.0 for p in pts if lv_of(p) == lv]
       gy = [p[1] / 60.0 for p in pts if lv_of(p) == lv]
       if gx:
-        ax.scatter(gx, gy, s=30, alpha=0.72, color=lv_color[lv],
-                   edgecolors='white', linewidths=0.6, label=lv, zorder=3)
-    ticks = _duration_ticks(hi)
+        ax.scatter(gx, gy, s=16, alpha=0.55, color=lv_color[lv],
+                   edgecolors='white', linewidths=0.35, label=lv, zorder=3)
+    ax.set_xscale('symlog', linthresh=24, linscale=1.0, base=10)
+    ax.set_yscale('symlog', linthresh=24, linscale=1.0, base=10)
     ax.set_xlim(0, hi), ax.set_ylim(0, hi)
+    ticks = [t for t in (0, 6, 12, 24, 72, 168, 720, 2160, 8760) if t <= hi]
+    if hi > ticks[-1] * 1.5:
+      ticks.append(hi)
     ax.set_xticks(ticks), ax.set_yticks(ticks)
-    ax.set_xticklabels([_human_minutes(t * 60) for t in ticks], rotation=30, ha='right')
-    ax.set_yticklabels([_human_minutes(t * 60) for t in ticks])
+    labels = ['0'] + [_human_minutes(t * 60) for t in ticks[1:]]
+    ax.set_xticklabels(labels, rotation=30, ha='right')
+    ax.set_yticklabels(labels)
     ax.set_xlabel('计划实施时长'), ax.set_ylabel('实际实施时长')
-    ax.grid(True, axis='both')
+    ax.grid(True, axis='both', color='#e6edf5', linewidth=0.6)
+    ax.set_axisbelow(True)
     _legend_below(ax, ncol=min(len(present) + 1, 4), y=-0.18)   # 含对角线在内，最多 4 列
     _emit(fig, '11_plan_actual', plt, rz_save)
 
   # 图 10 各园区按时完成率（横向条形图，0–100%；100% 参考线保留，率低的在上）
   # 原为点线图（`_dots_rate`），用户 2026-11-26 要求换掉；横向条形更直白。
+  # 年度不出（园区按时率差异小、与下方「各园区按时完成率」表重复 —— 2026-12-30 用户要求删图留表）
   bp = [r for r in stats['schedule']['by_park'] if r['按时率'] is not None]
-  if bp:
+  if bp and not yearly:
     bp = sorted(bp, key=lambda r: r['按时率'], reverse=True)   # 反向：率最低的排在最上面
     # 园区按时率无顺序语义，统一单色、靠条形长度区分即可（用户 2026-11-27：各园区不同色显刻意）
     fig, ax = plt.subplots(figsize=(8.4, max(2.6, 0.45 * len(bp) + 1.2)))

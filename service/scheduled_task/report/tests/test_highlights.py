@@ -236,15 +236,16 @@ def test_on_time_sentence_change_and_threshold():
 
 
 def test_high_level_sentence():
-  ok = _level((1, 4), (2, 29), (3, 110), (4, 52))          # 33 / 195 = 16.9%
-  assert _sent(ok, None, EVENT_SPEC) == ['1–2 级事件 33 起（16.9%），仍以 3–4 级为主']
-  over = _level((1, 20), (2, 30), (3, 50))                 # 50%
+  # 高等级按 0–1 级（数字越小越严重），2 级不计入
+  ok = _level((1, 4), (2, 29), (3, 110), (4, 52))          # 4 / 195 = 2.1%
+  assert _sent(ok, None, EVENT_SPEC) == ['0–1 级事件 4 起（2.1%），仍以 2–4 级为主']
+  over = _level((1, 21), (2, 29), (3, 50))                 # 21% > 20%
   assert _sent(over, None, EVENT_SPEC) == []
   zero = _level((3, 20), (4, 10))
   assert _sent(zero, None, EVENT_SPEC) == [
-    '本期未出现 1–2 级高等级事件（30 起均在 3–4 级）']
+    '本期未出现 0–1 级高等级事件（30 起均在 2–4 级）']
   bd = _level((1, 2), (2, 8), (3, 40), (4, 50))            # 故障说「故障」不说「事件」
-  assert _sent(bd, None, BREAKDOWN_SPEC) == ['1–2 级故障 10 起（10%），仍以 3–4 级为主']
+  assert _sent(bd, None, BREAKDOWN_SPEC) == ['0–1 级故障 2 起（2%），仍以 2–4 级为主']
 
 
 def test_repeat_sentence():
@@ -415,12 +416,12 @@ def test_yearly_repeat_sentence():
 
 def test_yearly_high_level_and_norm_wording():
   """年度高等级句给正面判断（可控 / 结构良好）；规范句带「关注线」后缀。"""
-  lv = _level((1, 4), (2, 12), (3, 50), (4, 34))            # 16 / 100 = 16%
+  lv = _level((1, 4), (2, 12), (3, 50), (4, 34))            # 4 / 100 = 4%
   got = _sent(_yearly_stats(**lv), None, EVENT_YEARLY_SPEC)
-  assert '1–2 级事件 16 起（16%），低于 20% 关注线，高等级事件占比可控' in got, got
+  assert '0–1 级事件 4 起（4%），低于 20% 关注线，高等级事件占比可控' in got, got
   zero = _level((3, 70), (4, 30))
   got = _sent(_yearly_stats(**zero), None, EVENT_YEARLY_SPEC)
-  assert '全年未出现 1–2 级高等级事件（100 起均在 3–4 级），等级结构良好' in got, got
+  assert '全年未出现 0–1 级高等级事件（100 起均在 2–4 级），等级结构良好' in got, got
   norm = _sent(_yearly_stats(quality={'reject_rate': 4}), None, EVENT_YEARLY_SPEC)
   assert any(s.startswith('驳回率 4%（低于 10% 关注线）') for s in norm), norm
 
@@ -468,7 +469,7 @@ def _mix(level=None, park=None) -> dict:
 
 
 _LEVEL_MIX_UP = [
-  {'项目': '1级', '上期占比': 1.2}, {'项目': '2级', '上期占比': 20.6},
+  {'项目': '1级', '上期占比': 6.2}, {'项目': '2级', '上期占比': 15.6},
   {'项目': '3级', '上期占比': 50.0}, {'项目': '4级', '上期占比': 28.2}]
 _PARK_MIX = [
   {'项目': '润泽科技', '本期占比': 36.1, '上期占比': 47.5},
@@ -481,27 +482,27 @@ _TIMEOUT_RATES = [93.6, 95.1, 96.4, 97.5, 96.8, 96.3, 95.9, 95.4, 94.8, 93.7, 94
 
 def test_yearly_high_level_yoy_signal():
   """高等级占比同比下降即视为改善信号（不要求去年也达标），带关注线限定。"""
-  lv = _level((1, 4), (2, 12), (3, 50), (4, 34))            # 16 / 100 = 16%
+  lv = _level((1, 4), (2, 12), (3, 50), (4, 34))            # 4 / 100 = 4%
   stats = _yearly_stats(**lv, mix_shift=_mix(level=_LEVEL_MIX_UP))
   result = H.evaluate(stats, None, EVENT_YEARLY_SPEC)
-  want = ('1–2 级事件 16 起（16%），较去年（21.8%）下降 5.8 个百分点，'
+  want = ('0–1 级事件 4 起（4%），较去年（6.2%）下降 2.2 个百分点，'
           '低于 20% 关注线，高等级事件占比可控，'
           '表明高等级事件的源头管控与早期处置保持在较好水平')
   assert want in result['sentences'], result['sentences']
   row = next(r for r in result['rows'] if r['亮点项'] == '高等级占比')
-  assert row['本期表现'] == ('1–2 级事件 16 起（16%），较去年（21.8%）下降 5.8 个百分点'), row
-  assert '低于去年 21.8%' in row['数据依据'], row
+  assert row['本期表现'] == ('0–1 级事件 4 起（4%），较去年（6.2%）下降 2.2 个百分点'), row
+  assert '低于去年 6.2%' in row['数据依据'], row
   # 未改善（占比持平/上升）→ 不出同比句，退回原年度句
-  flat = [{'项目': '1级', '上期占比': 6.0}, {'项目': '2级', '上期占比': 10.0},
-          {'项目': '3级', '上期占比': 50.0}, {'项目': '4级', '上期占比': 34.0}]
+  flat = [{'项目': '1级', '上期占比': 4.0}, {'项目': '2级', '上期占比': 10.0},
+          {'项目': '3级', '上期占比': 50.0}, {'项目': '4级', '上期占比': 36.0}]
   got = _sent(_yearly_stats(**lv, mix_shift=_mix(level=flat)), None, EVENT_YEARLY_SPEC)
   assert not any('高等级' in s and '较去年' in s for s in got), got
-  assert '1–2 级事件 16 起（16%），低于 20% 关注线，高等级事件占比可控' in got, got
+  assert '0–1 级事件 4 起（4%），低于 20% 关注线，高等级事件占比可控' in got, got
   # 高等级为 0 → 原年度句（结构良好）
   zero = _level((3, 70), (4, 30))
   got = _sent(_yearly_stats(**zero, mix_shift=_mix(level=_LEVEL_MIX_UP)), None,
               EVENT_YEARLY_SPEC)
-  assert '全年未出现 1–2 级高等级事件（100 起均在 3–4 级），等级结构良好' in got, got
+  assert '全年未出现 0–1 级高等级事件（100 起均在 2–4 级），等级结构良好' in got, got
 
 
 def test_yearly_park_balance_signal():

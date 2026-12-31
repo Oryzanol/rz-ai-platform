@@ -9,7 +9,7 @@
    用位置下标取就会错（2026-10-15 事件报告踩过同名事故）。
 2. **`faultHandlingTime` 是毫秒** → 要换算成分钟再分箱/分位；`超时` 用 360 分钟（6 小时）
    为界（严格大于，样本里 1440、2000 两条计入，其余不计入）。
-3. **重复＝设备类型 @ 发生地点**（故障名几乎不重名，按名称聚类会永远为空）。
+3. **重复＝同园区 + 设备类型 + 发生地点**（故障名几乎不重名；不同园区同名地点不是同一簇）。
 4. **`checkEndApprove` 允许为空** → 验收时长整列不可得时要降级，不崩、不编。
 5. **确定性**：同一份输入跑两次，结果必须逐字节一致。
 """
@@ -18,7 +18,7 @@ import json
 
 import pandas as pd
 
-from service.scheduled_task.report.breakdown_compute import compute_stats
+from service.scheduled_task.report.breakdown_compute import _breakdown_topics, compute_stats
 from service.scheduled_task.report.common import _pct
 
 _WINDOW = {'cur': ('2026-10-05', '2026-10-11'), 'prev': ('2026-09-28', '2026-10-04')}
@@ -76,17 +76,33 @@ def test_kpi_cards_pick_max_by_count():
   assert '3' in s['kpi']['equipment_top']['sub'], s['kpi']['equipment_top']
 
 
-def test_equipment_and_pareto():
-  """设备类型计数、类别数、帕累托累计占比（末项＝前 N 类占总量的比例）。"""
+def test_equipment_top10_compare():
+  """设备类型计数、类别数、本期/上期对比字段；旧的 pareto/cum_pct 已删。"""
   s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
   e = s['equipment']
   assert e['classes'] == 4, e
   assert [(r['name'], r['count']) for r in e['rows']] == [
     ('冷水机组', 3), ('UPS蓄电池', 2), ('冷却塔', 2), ('CDU', 1)], e['rows']
-  assert [r['count'] for r in e['pareto']] == [3, 2, 2, 1], e['pareto']
-  # 4 类全在前 10 → 累计到 100%
-  assert e['cum_pct'][-1] == 100.0, e['cum_pct']
-  assert e['cum_pct'] == sorted(e['cum_pct']), e['cum_pct']
+  # 无上期 → prev 为 None（不是 0），三个比量字段全 None（写 0 会被读成「上期 0%」）
+  assert all(r['prev'] is None and r['delta_count'] is None and r['delta_pp'] is None
+             for r in e['rows']), e['rows']
+  assert 'pareto' not in e and 'cum_pct' not in e and 'scatter' not in e, e.keys()
+
+
+def test_equipment_mom_delta():
+  """设备类型环比＝本期−上期；上期有、本期归零的类目也出现（键取并集，count=0）。"""
+  prev = pd.DataFrame({'breakdownEquipmentType': [
+    '冷水机组', '冷水机组', '冷却塔', '冷却塔', '冷却塔', '冷却塔', '新设备X']})
+  s = compute_stats(_fixture(), prev, _WINDOW)       # 本期 8 单；上期 7 单
+  rows = {r['name']: r for r in s['equipment']['rows']}
+  assert rows['冷水机组']['prev'] == 2 and rows['冷水机组']['delta_count'] == 1, rows['冷水机组']
+  assert rows['冷却塔']['prev'] == 4 and rows['冷却塔']['delta_count'] == -2, rows['冷却塔']
+  assert rows['新设备X']['count'] == 0 and rows['新设备X']['prev'] == 1, rows['新设备X']
+  assert rows['新设备X']['delta_count'] == -1, rows['新设备X']
+  assert rows['冷水机组']['prev_pct'] == 28.6 and rows['冷水机组']['delta_pp'] == 8.9, rows['冷水机组']
+  # 类别数只算本期出现过的（4），上期特有、本期 0 单的「新设备X」不算本期类别
+  assert len(s['equipment']['rows']) == 5, s['equipment']['rows']
+  assert s['equipment']['classes'] == 4, s['equipment']
 
 
 def test_fault_duration():
@@ -99,12 +115,34 @@ def test_fault_duration():
   assert sum(a['hist']['counts']) == 8, a['hist']
   # 超时＝处理时长 > 360 分钟：1440、2000 两条计入
   assert (a['over_6h_n'], a['over_6h_rate']) == (2, 25.0), a
+  # 超时率分母＝有效处理时长单数（正文与风险质量行同源，不再用总单量）
+  assert s['quality']['over_6h_base'] == a['valid'], s['quality']
   # 不足 1 小时按分钟显示（2026-10-29 起 >60 分钟才换算成小时）
   assert a['readable']['p50'] == '25 分钟', a['readable']
   # 验收时长单独解析（样本里全部为空 → 不可得），不影响处理时长
   assert a['approve_valid'] == 0 and a['approve_p50'] is None, a
   # 按级别分组只含有时长的级别
   assert set(a['by_level']) == {'2级', '3级', '4级'}, a['by_level']
+
+
+def test_fault_duration_yearly_coarse_bins():
+  """年度故障处理时长改 5 档粗档（≤1时/1-6时/6-24时/1-3天/>3天）；周/月报仍 9 档。"""
+  yearly = dict(_WINDOW, period='yearly')
+  a = compute_stats(_fixture(), pd.DataFrame(), yearly)['accept']
+  assert a['hist']['labels'] == ['≤1时', '1-6时', '6-24时', '1-3天', '>3天'], a['hist']
+  # 样本分钟 [5,10,15,20,30,45,1440,2000] → ≤1时 6 单、1-3天 2 单
+  assert a['hist']['counts'] == [6, 0, 0, 2, 0], a['hist']
+  # 分界左闭右开：[60,360) 归 1-6时、[360,1440) 归 6-24时（360 分钟＝6 小时）
+  df = pd.DataFrame([
+    ['B-1', _ms('05', 8), 'X', 'A分部', 1, 2, 1, 5, '', _mins(60), 'UPS', 'S1', 'A园区'],
+    ['B-2', _ms('05', 9), 'X', 'A分部', 1, 2, 1, 5, '', _mins(360), 'UPS', 'S1', 'A园区'],
+    ['B-3', _ms('05', 10), 'X', 'A分部', 1, 2, 1, 5, '', _mins(1440), 'UPS', 'S1', 'A园区'],
+  ], columns=_fixture().columns[:-1]).assign(deleteTime=0)
+  b = compute_stats(df, pd.DataFrame(), yearly)['accept']['hist']
+  assert b['counts'] == [0, 1, 1, 1, 0], b
+  # 周报（无 period 键）仍是 9 档
+  w = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)['accept']['hist']
+  assert len(w['labels']) == 9, w
 
 
 def test_overdue_block():
@@ -123,13 +161,34 @@ def test_overdue_block():
 
 
 def test_repeat_by_equipment_site():
-  """重复 = **同类设备在同一地点**反复故障（不是按故障名称）。"""
+  """重复 = **同园区 + 同类设备在同一地点**反复故障（不是按故障名称），簇名无 `@`、无公司名。"""
   s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
-  assert s['quality']['repeat_classes'] == 2, s['quality']     # UPS@M1-301 / 冷却塔@M2-101
+  assert s['quality']['repeat_classes'] == 2, s['quality']
   assert s['quality']['repeat_n'] == 4, s['quality']
   assert s['quality']['repeat_rate'] == 50.0, s['quality']
   names = {r['name'] for r in s['repeat']}
-  assert names == {'UPS蓄电池 @ M1-301', '冷却塔 @ M2-101'}, names
+  assert names == {'A园区｜UPS蓄电池（M1-301）', 'B园区｜冷却塔（M2-101）'}, names
+  assert all(' @ ' not in r['name'] for r in s['repeat']), s['repeat']
+  r = {x['name']: x for x in s['repeat']}['A园区｜UPS蓄电池（M1-301）']
+  assert (r['park'], r['equipment'], r['site']) == ('A园区', 'UPS蓄电池', 'M1-301'), r
+  assert r['parks'] == ['A园区'], r
+
+
+def test_repeat_keeps_parks_apart():
+  """**回归闸**：同名地点在不同园区**不合并**成一簇（2026-12-26 事故：M1冷冻站跨园区并成 15 次）。"""
+  df = pd.DataFrame([
+    ['T-1', '冷水机组', 'M1冷冻站', '润泽科技发展有限公司'],
+    ['T-2', '冷水机组', 'M1冷冻站', '润泽科技发展有限公司'],
+    ['T-3', '冷水机组', 'M1冷冻站', '重庆润泽智惠大数据有限公司'],
+    ['T-4', '冷水机组', 'M1冷冻站', '重庆润泽智惠大数据有限公司'],
+  ], columns=['ticketNo', 'breakdownEquipmentType', 'occurrenceSite', 'companyName'])
+  s = compute_stats(df, pd.DataFrame(), _WINDOW)
+  names = {r['name'] for r in s['repeat']}
+  assert names == {'廊坊园区｜冷水机组（M1冷冻站）', '重庆园区｜冷水机组（M1冷冻站）'}, names
+  assert s['quality']['repeat_classes'] == 2, s['quality']
+  assert all(r['count'] == 2 for r in s['repeat']), s['repeat']
+  assert all('润泽' not in r['name'] and '润泽' not in ''.join(r['parks'])
+             for r in s['repeat']), s['repeat']
 
 
 def test_quality_and_reject():
@@ -289,26 +348,15 @@ def test_park_level_extras_has_pct():
     assert round(sum(r[f'{k}占比'] for k in lv_keys), 1) == 100.0, r
 
 
-def test_equipment_scatter():
-  """设备类型 × 处理时长：单量降序、并列按名升序；P50 为该类型处理时长的中位数。"""
-  s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
-  sc = s['equipment']['scatter']
-  assert [(r['name'], r['count'], r['p50_min']) for r in sc] == [
-    ('冷水机组', 3, 30.0), ('UPS蓄电池', 2, 15.0), ('冷却塔', 2, 1002.5), ('CDU', 1, 1440.0)], sc
-  df = _fixture()
-  df['faultHandlingTime'] = None          # 处理时长全缺 → 散点为空
-  assert compute_stats(df, pd.DataFrame(), _WINDOW)['equipment']['scatter'] == []
-
-
 def test_existing_risk():
   """现存风险清单（第 10 章）：未关闭 / 长时间未处理 / 重复故障，各带代表工单。"""
   s = compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
   r = s['risk']
   assert (r['open_n'], r['open_rate']) == (2, 25.0), r        # T-3、T-5 的 stage=2
   assert (r['long_n'], r['long_rate']) == (0, 0.0), r          # 无一条 > 3 天
-  assert r['high_open_n'] == 1, r                              # T-5 是 4 级且未关闭
+  assert r['high_open_n'] == 0, r                              # 夹具无 0–1 级故障
   assert [row['风险'] for row in r['rows']] == [
-    '未关闭故障单', '长时间未处理（超 3 天）', '重复故障（设备类型 @ 地点）'], r['rows']
+    '未关闭故障单', '长时间未处理（超 3 天）', '重复故障（园区·设备类型·发生地点）'], r['rows']
   assert r['rows'][0]['代表工单'] == ['T-3', 'T-5'], r['rows'][0]
   assert r['rows'][2]['单数'] == 4, r['rows'][2]              # UPS@M1-301 + 冷却塔@M2-101
 
@@ -335,7 +383,135 @@ def test_scorecard_dimensions_and_meanings():
          f"关闭率 {q['closed_rate']}% · 驳回率 {q['reject_rate']}%", sc
   assert sc['rows'][3]['本期数据'] == f"重复故障占比 {q['repeat_rate']}%", sc
   assert sc['rows'][4]['本期数据'] == \
-         f"高风险未关闭占比 {_pct(int(s['risk']['high_open_n']), s['total'])}%", sc
+         f"高等级未关闭占比 {_pct(int(s['risk']['high_open_n']), s['total'])}%", sc
+
+
+def test_high_open_counts_only_level_0_1_unclosed():
+  """高危未关闭＝0–1 级且未关闭（数字越小越严重），与第 10 章 0–1 级口径同源。"""
+  df = _fixture().copy()
+  df['breakDownLevel'] = [0, 1, 1, 2, 4, 2, 3, 4]
+  df['stage'] = [2, 2, 5, 2, 2, 5, 5, 5]
+  s = compute_stats(df, pd.DataFrame(), _WINDOW)
+  # 0 级未关闭(T-1) + 1 级未关闭(T-2)；T-3 是 1 级但已关闭、T-4/T-5 是 2/4 级 → 不计
+  assert s['risk']['high_open_n'] == 2, s['risk']
+  assert s['risk']['open_n'] == 4, s['risk']
+
+
+def test_breakdown_topics_groups_and_types():
+  """`breakdown_topics`（年度故障新增）：专业 groups + 设备类型 types + 级别/园区/部门下钻。"""
+  bt = _breakdown_topics(_fixture(), pd.DataFrame(), park_label='默认园区')
+  assert bt['total'] == 8 and bt['prev_total'] == 0, bt
+  assert [g['name'] for g in bt['groups']] == ['供配电', '制冷', '智能化', '其他'], bt['groups']
+  g = {r['name']: r for r in bt['groups']}
+  assert (g['供配电']['count'], g['供配电']['share']) == (1, 12.5), g['供配电']
+  assert (g['制冷']['count'], g['制冷']['share']) == (4, 50), g['制冷']
+  assert (g['智能化']['count'], g['智能化']['share']) == (3, 37.5), g['智能化']
+  assert g['其他']['count'] == 0 and g['其他']['levels'] == {}, g['其他']
+  # 无上期 → prev_count / delta_count / delta_pp 全 None（不写 0）
+  assert all(r['prev_count'] is None and r['delta_count'] is None
+             and r['delta_pp'] is None for r in bt['groups']), bt['groups']
+  # 专业分组下钻：级别按编码升序，园区/部门/设备类型 Top 按计数降序
+  zl = g['制冷']
+  assert zl['levels'] == {'3级': 3, '4级': 1}, zl
+  assert zl['parks'] == [['A园区', 3], ['B园区', 1]], zl
+  assert zl['dcs'] == [['A分部', 4]], zl
+  assert zl['top_types'] == [['冷水机组', 2], ['UPS蓄电池', 1], ['冷却塔', 1]], zl
+  # types 排序：count 降序 → 上期 count 降序 → 名称升序；group 取该类型最常见的专业
+  assert [(r['name'], r['count']) for r in bt['types']] == [
+    ('冷水机组', 3), ('UPS蓄电池', 2), ('冷却塔', 2), ('CDU', 1)], bt['types']
+  t = {r['name']: r for r in bt['types']}
+  assert t['冷水机组']['group'] == '制冷', t['冷水机组']
+  assert t['UPS蓄电池']['group'] == '供配电', t['UPS蓄电池']   # 1:1 平票按专业名升序
+  assert t['冷却塔']['group'] == '制冷', t['冷却塔']
+  assert t['CDU']['group'] == '智能化', t['CDU']
+  assert t['UPS蓄电池']['levels'] == {'2级': 1, '3级': 1}, t['UPS蓄电池']
+  assert t['UPS蓄电池']['top_names'] == [['M1-301', 2]], t['UPS蓄电池']
+  assert t['冷水机组']['top_names'] == [
+    ['M1-301', 1], ['M1-302', 1], ['M1-303', 1]], t['冷水机组']
+  assert t['CDU']['share'] == 12.5 and t['CDU']['delta_count'] is None, t['CDU']
+  assert (bt['classified'], bt['unclassified'], bt['cov_pct']) == (8, 0, 100), bt
+  assert bt['other_n'] == 0 and bt['other_top_names'] == [], bt
+  assert bt['unclassified_top_names'] == [], bt
+
+
+def test_breakdown_topics_with_prev():
+  """上期同规则重算：prev_count / delta_count / delta_pp；上期特有类型补到 types 末尾。"""
+  prev = pd.DataFrame({
+    'specialty': [1, 2, 2, 99],
+    'breakdownEquipmentType': ['UPS蓄电池', '冷水机组', '冷水机组', '旧设备'],
+  })
+  bt = _breakdown_topics(_fixture(), prev)
+  assert bt['prev_total'] == 4, bt
+  g = {r['name']: r for r in bt['groups']}
+  assert (g['供配电']['prev_count'], g['供配电']['delta_count'],
+          g['供配电']['delta_pp']) == (1, 0, -12.5), g['供配电']
+  assert (g['制冷']['prev_count'], g['制冷']['delta_count'],
+          g['制冷']['delta_pp']) == (2, 2, 0), g['制冷']
+  assert (g['智能化']['prev_count'], g['智能化']['delta_count'],
+          g['智能化']['delta_pp']) == (0, 3, 37.5), g['智能化']
+  # 未知数字专业码（99）→ 未标注：本期无未标注行，不追加进 groups
+  assert [r['name'] for r in bt['groups']] == ['供配电', '制冷', '智能化', '其他'], bt['groups']
+  rows = {r['name']: r for r in bt['types']}
+  assert rows['冷水机组']['prev_count'] == 2 and rows['冷水机组']['delta_count'] == 1, rows['冷水机组']
+  assert rows['冷水机组']['delta_pp'] == -12.5, rows['冷水机组']
+  assert rows['冷却塔']['prev_count'] == 0 and rows['冷却塔']['delta_count'] == 2, rows['冷却塔']
+  assert rows['旧设备']['count'] == 0 and rows['旧设备']['prev_count'] == 1, rows['旧设备']
+  assert rows['旧设备']['delta_count'] == -1, rows['旧设备']
+  # 上期特有类型的 group 降级为「其他」（本期无它的专业记录）
+  assert rows['旧设备']['group'] == '其他', rows['旧设备']
+  assert [r['name'] for r in bt['types']] == [
+    '冷水机组', 'UPS蓄电池', '冷却塔', 'CDU', '旧设备'], bt['types']
+
+
+def test_breakdown_topics_labels():
+  """专业/级别标签解码与兜底：码值→中文、中文串放行、未知码/空→未标注；`level` 列回退。"""
+  df = pd.DataFrame([
+    # specialty, breakDownLevel, equip, site, companyName, dc
+    [1,    3,    'UPS蓄电池', 'M1-301', 'A园区', 'A分部'],
+    ['制冷', '3',  None,        'M1-301', '',      None],
+    ['99',   None, 'CDU',       '',       'B园区', 'B分部'],
+    [8,     4,    'UPS蓄电池', '',       'B园区', 'B分部'],
+    [None,  2,    'UPS蓄电池', '',       '',      ''],
+  ], columns=['specialty', 'breakDownLevel', 'breakdownEquipmentType',
+              'occurrenceSite', 'companyName', 'dc'])
+  bt = _breakdown_topics(df, pd.DataFrame(), park_label='默认园区')
+  g = {r['name']: r for r in bt['groups']}
+  # 有「未标注」专业行 → groups 末尾追加「未标注」
+  assert [r['name'] for r in bt['groups']] == \
+         ['供配电', '制冷', '智能化', '其他', '未标注'], bt['groups']
+  assert (g['供配电']['count'], g['制冷']['count'], g['智能化']['count']) == (1, 1, 0), g
+  assert g['其他']['count'] == 1 and g['未标注']['count'] == 2, g   # '99' 与 None 都归未标注
+  assert g['供配电']['levels'] == {'3级': 1}, g['供配电']
+  assert g['制冷']['levels'] == {'3级': 1}, g['制冷']             # 字符串 '3' 解码成 3级
+  assert g['未标注']['levels'] == {'2级': 1, '未标注': 1}, g['未标注']
+  assert g['制冷']['parks'] == [['默认园区', 1]], g['制冷']       # 园区空回退 park_label
+  assert g['制冷']['dcs'] == [['未标注', 1]], g['制冷']           # 部门空归未标注
+  t = {r['name']: r for r in bt['types']}
+  assert t['UPS蓄电池']['levels'] == {'2级': 1, '3级': 1, '4级': 1}, t['UPS蓄电池']
+  assert t['UPS蓄电池']['top_names'] == [['M1-301', 1]], t['UPS蓄电池']
+  assert t['CDU']['group'] == '未标注' and t['未标注']['group'] == '制冷', t
+  # 设备类型空 1 条 → 未标注类型，计入 unclassified / 覆盖缺口，不取 occurrenceSite
+  assert (bt['classified'], bt['unclassified'], bt['cov_pct']) == (4, 1, 80), bt
+  assert bt['unclassified_top_names'] == [['（空设备类型）', 1]], bt
+  assert t['未标注']['top_names'] == [], t['未标注']
+  # 无 breakDownLevel 列 → 回退 level 列；None 级别归「未标注」
+  df2 = pd.DataFrame({
+    'specialty': [1, 2], 'level': ['3', None],
+    'breakdownEquipmentType': ['CDU', 'CDU']})
+  bt2 = _breakdown_topics(df2, pd.DataFrame())
+  assert bt2['types'][0]['levels'] == {'3级': 1, '未标注': 1}, bt2['types']
+
+
+def test_breakdown_topics_yearly_only():
+  """`stats['breakdown_topics']` 只在年度分支写入；周报 / 月报不带该键。"""
+  yearly = {'cur': ('2026-01-01', '2026-12-31'),
+            'prev': ('2025-01-01', '2025-12-31'), 'period': 'yearly'}
+  s = compute_stats(_fixture(), pd.DataFrame(), yearly)
+  bt = s.get('breakdown_topics')
+  assert bt and bt['total'] == 8 and len(bt['groups']) == 4 and len(bt['types']) == 4, bt
+  assert 'breakdown_topics' not in compute_stats(_fixture(), pd.DataFrame(), _WINDOW)
+  monthly = compute_stats(_fixture(), pd.DataFrame(), dict(_WINDOW, period='monthly'))
+  assert 'breakdown_topics' not in monthly
 
 
 def main() -> int:

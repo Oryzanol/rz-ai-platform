@@ -200,8 +200,8 @@ def test_relevant_records_keep_files_from_accept_floor():
 
 
 def test_flat_new_item_display_trimmed_to_expected():
-  """扁平查新增项：页面只列本期/最新一期 + 模板（2026-11 实测：十几个旧文件全列、
-  2026-10 的文件反而被判未更新）。判定仍看全量文件。"""
+  """扁平查新增项：页面只列本期/最新一期（2026-11 实测：十几个旧文件全列、
+  2026-10 的文件反而被判未更新）。有期号时无期号模板不再列出（2026-11-20 口径）。"""
   files = [_period_file(f'p{m}', f'2025-{m:02d}') for m in range(8, 13)]
   files.append(_period_file('p202610', '2026-10'))
   files.append(_period_file('tpl', ''))
@@ -210,9 +210,9 @@ def test_flat_new_item_display_trimmed_to_expected():
   ])])
   item = evaluate(snap, None)['items'][0]
   assert item['status'] == STATUS_UPDATED, item['status']
-  assert [f['fid'] for f in item['files']] == ['p202610', 'tpl'], item['files']
-  assert item['file_count'] == 2, item['file_count']
-  assert item['matched_count'] == 7, '另有 5 个历史文件未列出'
+  assert [f['fid'] for f in item['files']] == ['p202610'], item['files']
+  assert item['file_count'] == 1, item['file_count']
+  assert item['matched_count'] == 6, '另有 5 个历史文件未列出'
 
   snap = _snap([_dept('d1', 'A1', [
     _item(12, '3.8.7', '视频监控录像查询记录单', 'flat', files, judge='new'),
@@ -220,7 +220,7 @@ def test_flat_new_item_display_trimmed_to_expected():
   item = evaluate(snap, None)['items'][0]
   assert item['status'] == STATUS_STALE, item['status']
   assert item['latest_period'] == '2026-10', item['latest_period']
-  assert [f['fid'] for f in item['files']] == ['p202610', 'tpl']
+  assert [f['fid'] for f in item['files']] == ['p202610'], item['files']
 
 
 def test_flat_new_item_accept_previous_month_when_configured():
@@ -444,14 +444,40 @@ def test_merge_dept_snapshot_by_dept_and_seq():
     ]),
     _dept('d2', 'A2', [_item(2, '1.4.5', '能源月报', 'period', [])]),
   ])
+  base['taken_at'] = NOW - timedelta(hours=1)
+  base['elapsed'] = 300
+  base['file_count'] = 999
   patch = _snap([_dept('d1', 'A1', [
     _item(2, '1.4.5', '能源月报', 'period', [_period_file('f2', '2026-11')]),
-  ])])
+  ])], backfill=True)
+  patch['elapsed'] = 124.57
   out = merge_snapshot(base, patch)
   by_dept = {d['dept_name']: d for d in out['depts']}
   assert by_dept['A1']['items'][0]['files'][0]['fid'] == 'f2', '命中项整项替换'
   assert by_dept['A1']['items'][1]['files'][0]['sha256'] == 'old', '其余项不动'
   assert 'A2' in by_dept, '未刷新的部门原样保留'
+  assert out['taken_at'] == NOW, '顶层 taken_at 取较新者'
+  assert out['elapsed'] == 300, '顶层 elapsed 保留整期耗时'
+  assert out['backfill'] is True, '补跑标志取或'
+  assert out['file_count'] == 2, 'file_count 按合并后重算'
+
+
+def test_verdict_cache_key_follows_updated_at():
+  """覆盖保存保留 snapshot_id：缓存键必须带 updated_at 才能失效（页面不刷新根因）。"""
+  from service.doc_update import workflow
+
+  snap = _snap([_dept('d1', 'A1', [
+    _item(2, '1.4.5', '能源月报', 'period', [_period_file('f1', '2026-09')]),
+  ])])
+  snap['snapshot_id'] = 'CACHE-TEST-S1'
+  snap['updated_at'] = datetime(2026, 11, 1, tzinfo=timezone.utc)
+  first = workflow._cached_verdict('2026-10', snap, None)
+  assert first['counts'][STATUS_STALE] == 1, first['counts']
+
+  snap['depts'][0]['items'][0]['files'] = [_period_file('f2', EXPECTED)]
+  snap['updated_at'] = datetime(2026, 11, 2, tzinfo=timezone.utc)
+  second = workflow._cached_verdict('2026-10', snap, None)
+  assert second['counts'][STATUS_UPDATED] == 1, second['counts']
 
 
 def test_actual_dirs_passthrough():

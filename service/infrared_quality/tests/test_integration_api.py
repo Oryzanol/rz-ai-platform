@@ -165,11 +165,19 @@ def test_public_job_hides_internal_fields():
   }
   pub = integration_jobs.public_job(doc)
   assert pub['job_id'] == 'j1' and pub['done_count'] == 1
+  # 未到终态不下发逐张结果与计数（只给进度 done_count）
+  assert pub['results'] == []
   assert pub['counts'] == {
+    verdict.PASS: 0, verdict.REVIEW: 0, verdict.BAD: 0, verdict.FAILED: 0,
+  }
+  done_doc = dict(doc, status='succeeded')
+  done = integration_jobs.public_job(done_doc)
+  assert done['results'] == [{'index': 0}]
+  assert done['counts'] == {
     verdict.PASS: 1, verdict.REVIEW: 0, verdict.BAD: 0, verdict.FAILED: 0,
   }
   assert 'files' not in pub and 'job_dir' not in pub
-  assert pub['created_at'] == '2026-01-01T00:00:00+00:00' and pub['finished_at'] is None
+  assert 'created_at' not in pub and 'finished_at' not in pub and 'updated_at' not in pub
 
 
 def test_save_uploads_validation_and_cleanup():

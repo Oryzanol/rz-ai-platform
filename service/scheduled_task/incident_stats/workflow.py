@@ -92,6 +92,25 @@ def _shift_window(now=None) -> tuple[int, int, str, str, str]:
   return w['start_s'], w['end_s'], w['key'], w['label'], f'{start} ~ {end}'
 
 
+def window_from_key(period_key: str) -> tuple[int, int, str, str, str] | None:
+  """期号 `YYYY-MM-DD-d|n` → `_shift_window()` 同形五元组；非法返回 None。
+
+  补跑用：严格从原 run 的 period_key 还原窗口，绝不按当前时刻重算（防两期/混乱）。
+  """
+  from service.scheduled_task.compliance import checks
+  from service.scheduled_task.run_recovery import parse_shift_key
+
+  parsed = parse_shift_key(period_key)
+  if parsed is None:
+    return None
+  w = checks.shift_window_for(parsed[0], parsed[1])
+  if w['key'] != (period_key or '').strip():
+    return None
+  start = w['start'].strftime('%Y-%m-%d %H:%M')
+  end = w['end'].strftime('%Y-%m-%d %H:%M')
+  return w['start_s'], w['end_s'], w['key'], w['label'], f'{start} ~ {end}'
+
+
 async def run_incident_task(task, *, window=None) -> None:
   """跑一期事件统计表。**不抛异常**（全部落库），成败由运行记录与通知体现。
 

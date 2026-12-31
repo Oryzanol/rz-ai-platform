@@ -273,6 +273,46 @@ def _is_llm_upstream_error(exc: Exception) -> bool:
   return 'InternalServerError' in msg or 'Error code: 5' in msg
 
 
+def _is_llm_connection_reset(exc: Exception) -> bool:
+  """检测模型连接被对端断开（httpx.RemoteProtocolError / openai.APIConnectionError 等）。
+
+  实测场景：请求经 frp 隧道到 vLLM 时公网段断开，报
+  `Server disconnected without sending a response`。它既非模型慢（超时）也非
+  模型过载（5xx），单独归类便于区分「模型问题 vs 网络问题」。
+  注意 openai.APITimeoutError 是 APIConnectionError 子类，调用方必须先判超时。
+  """
+  parts = []
+  cur, seen = exc, set()
+  while cur is not None and id(cur) not in seen:
+    seen.add(id(cur))
+    parts.append(type(cur).__name__)
+    parts.append(str(cur))
+    cur = cur.__cause__ or cur.__context__
+  blob = ' '.join(parts)
+  lower = blob.lower()
+  names = ('RemoteProtocolError', 'APIConnectionError', 'ConnectError',
+           'ConnectionResetError', 'ConnectionError', 'ReadError')
+  return (
+    any(name in blob for name in names)
+    or 'server disconnected' in lower
+    or 'connection reset' in lower
+    or 'peer closed connection' in lower
+  )
+
+
+def _classify_llm_error(exc: Exception) -> str:
+  """把异常归一成稳定的 stop 标签（进日志/审计，便于 Loki 聚合统计）。"""
+  if _is_context_too_long(exc):
+    return 'llm_context_too_long'
+  if _is_llm_timeout(exc):
+    return 'llm_timeout'
+  if _is_llm_connection_reset(exc):
+    return 'llm_network_reset'
+  if _is_llm_upstream_error(exc):
+    return 'llm_upstream_5xx'
+  return f'llm_error:{type(exc).__name__}'
+
+
 def _context_usage(tokens: dict) -> dict:
   """上下文用量（done 事件 + 前端「上下文 X%」用）。
 
@@ -691,7 +731,7 @@ async def stream_agent(
       len(''.join(answer_parts)),
       ''.join(answer_parts)[:200],
     )
-    stop_reason = str(e)
+    stop_reason = _classify_llm_error(e)
     if _is_context_too_long(e):
       # 对话历史超长（模型 400）：给可操作提示，不静默失败；已有工具结果一并列出
       note = _render_error_fallback(

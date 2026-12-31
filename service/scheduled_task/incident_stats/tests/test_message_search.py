@@ -59,6 +59,9 @@ def test_kind_filter():
   assert messages.kind_from_alias('全部') == ''
   assert messages.kind_from_alias('速报') == 'sos'
   assert messages.kind_from_alias('通报') == 'first'
+  assert messages.kind_from_alias('进展') == 'progress'
+  assert messages.kind_from_alias('进展同步') == 'progress'
+  assert 'progress' in messages.KINDS
   assert messages.kind_from_alias('OTHER') == 'other'
   assert messages.kind_from_alias('weird') == 'weird'   # 非法值由工具层拦
 
@@ -78,8 +81,8 @@ def test_load_messages_sql():
   assert 'kind IN' not in sql, f'消息检索不能带 kind 过滤：{sql}'
   assert 'create_time >= %s AND create_time < %s' in sql, sql
   assert 'sender_id' in sql and 'ORDER BY' not in sql
-  # 事件出表链路必须保持原样（只认速报/首报）
-  assert "kind IN ('sos', 'first')" in inspect.getsource(source.load_reports)
+  # 事件出表链路认速报/首报/进展（进展读侧归并到前一个事件，待匹配队列仍只认速报/首报）
+  assert "kind IN ('sos', 'first', 'progress')" in inspect.getsource(source.load_reports)
   assert 'ORDER BY create_time' in inspect.getsource(source.load_messages)
 
 
@@ -97,6 +100,9 @@ def test_table_rows():
   # 正文为空时用 title 兜底；未映射的群回退 cluster；sender 空则显示 open_id
   assert table[1]['内容'] == '卡片标题' and table[1]['园区'] == '平湖A'
   assert table[1]['发送人'] == 'ou_x' and table[1]['类型'] == '消息'
+  progress_table = messages.to_table_rows([_row('进展同步1', kind='progress', chat_id='oc_a')],
+                                          {'oc_a': '廊坊'})
+  assert progress_table[0]['类型'] == '进展', progress_table
 
   # 服务端表格：列序与空值占位（模型不得自选列）
   from tools.incident_tools import _markdown_table

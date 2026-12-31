@@ -1,6 +1,7 @@
 # WireGuard 客户端配置（共用一份，发给所有用户）
 #
 # 用法：
+
 #   1. 在服务器上执行  sudo bash wireguard_setup.sh
 #   2. 把脚本打印的「服务端公钥」和「共用客户端私钥」替换下面两处 <...> 占位符
 #   3. 保存为 wg0.conf（或任意 .conf），用 WireGuard 官方客户端（Win/Mac/手机）导入即可

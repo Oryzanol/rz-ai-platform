@@ -18,6 +18,7 @@ import csv
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -958,6 +959,7 @@ _DETAIL_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {
     ('风险控制措施', 'ticketContent.riskControlMeasure'),
     ('回退方案', 'ticketContent.sendBackScheme'),
     ('影响范围', 'ticketContent.influenceScope'),
+    ('实施人', 'ticketContent.executor', 'name'),
     ('执行内容', 'executeDetails.executeContentList', 'describe'),
     ('执行原因分析', 'executeDetails.executeContentList', 'reasonAnalysis'),
     ('执行总结', 'executeDetails.executeContentList', 'summarize'),
@@ -1207,13 +1209,51 @@ async def fetch_all_pages(
   return records, truncated
 
 
+_DETAIL_RATE_LIMIT_RETRIES = 3          # 限流退避重试次数
+_DETAIL_RATE_LIMIT_DEGRADE_HITS = 3     # 连续限流命中达该次数 → 本批剩余降级串行
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+  """限流判定：mgmt 业务文案「请勿重复请求」或 HTTP 429。
+
+  不能按字符串里有没有 429 判 —— 错误文案带 path（含工单 id），id 里可能出现 429。
+  """
+  if '请勿重复请求' in str(exc):
+    return True
+  resp = getattr(exc, 'response', None)
+  return getattr(resp, 'status_code', None) == 429
+
+
+async def _rate_limit_backoff(attempt: int) -> None:
+  """限流退避：1s/2s/4s + 抖动（独立函数便于测试 monkeypatch）。"""
+  await asyncio.sleep(float(2 ** attempt) + random.uniform(0.0, 0.5))
+
+
+def _normalize_detail_targets(targets) -> list[tuple[str, str]]:
+  """`targets` → `[(ticketNo, ticketId), ...]`（支持 tuple/list 或 dict 元素）。"""
+  out: list[tuple[str, str]] = []
+  for t in targets or []:
+    if isinstance(t, dict):
+      no = str(t.get('ticketNo') or '').strip()
+      tid = str(t.get('ticketId') or '').strip()
+    elif isinstance(t, (list, tuple)) and len(t) >= 2:
+      no = str(t[0] or '').strip()
+      tid = str(t[1] or '').strip()
+    else:
+      continue
+    if no and tid:
+      out.append((no, tid))
+  return out
+
+
 async def fetch_row_details(
   thread_id: str,
   dataset_id: str,
-  ticket_nos: list[str],
+  ticket_nos: list[str] | None = None,
   capability_id: str = '',
   user_id: str | None = None,
   max_rows: int = _DETAIL_MAX_ROWS,
+  targets: list | None = None,
 ) -> dict:
   """按工单编号取裁剪后的详情（**核心实现，不依赖 LangGraph 上下文**）。
 
@@ -1223,20 +1263,28 @@ async def fetch_row_details(
 
   关键点：详情接口要的是 19 位长整型 id，而按编号反查 id 由**本函数在服务端完成** ——
   id 不出机器。抄错这种数字不报错、会查到另一张工单，管理层报告里就出现错误的根因。
+
+  `targets` 给了 `(ticketNo, ticketId)` 列表时**按指定记录精确取详情**（同编号多单各自
+  取自己的详情，结果带 `ticketId`）；不给则沿用按 `ticket_nos` 取该编号第一条的旧行为。
   """
   ds_dir = _dataset_dir(thread_id, dataset_id)
   if ds_dir is None:
     return {'error': f'数据集不存在或 id 非法: {dataset_id}'}
 
+  exact = _normalize_detail_targets(targets) if targets else []
   nos = [str(n).strip() for n in (ticket_nos or []) if str(n).strip()]
-  if not nos:
+  if not exact and not nos:
     return {'error': 'ticket_nos 不能为空（用列表里的 ticketNo 编号）'}
   # 上限是**给对话 agent 的护栏**（防它逐条乱调）；报告工作流是平台侧调用，
   # 自己要几条就给几条（传 max_rows），不该被这个默认值截断
   note = ''
-  if len(nos) > max_rows:
+  count = len(exact) if exact else len(nos)
+  if count > max_rows:
     note = f'一次最多取 {max_rows} 条，已只取前 {max_rows} 个'
-    nos = nos[:max_rows]
+    if exact:
+      exact = exact[:max_rows]
+    else:
+      nos = nos[:max_rows]
 
   # 数据来源能力：优先入参，否则读数据集 meta（analysis_load 落盘时写了 capability_id）
   src_cap = capability_id
@@ -1273,25 +1321,71 @@ async def fetch_row_details(
   except OSError as e:
     return {'error': f'读取 data.csv 失败: {e}'}
 
-  rows: list[dict] = []
-  for no in nos:
+  # 并发取详情：首条串行预热（让 mgmt token 缓存落地，登录链路无 single-flight），
+  # 其余按 MGMT_DETAIL_CONCURRENCY 并发、结果按下标保序。2026-12-23 对 ticket-api
+  # 实测并发 8/16/32 全成功、无限流；限流兜底保留：命中限流文案/HTTP 429 退避重试 3 次，
+  # 连续命中后本批剩余降级串行。
+  conc = max(1, int(getattr(settings, 'MGMT_DETAIL_CONCURRENCY', 1) or 1))
+  sem = asyncio.Semaphore(conc)
+  serial_lock = asyncio.Lock()
+  degraded = False
+  rate_hits = 0
+
+  async def _fetch_one(no: str, tid: str | None = None) -> dict:
+    nonlocal degraded, rate_hits
     ids = id_map.get(no)
     if not ids:
-      rows.append({'ticketNo': no, 'error': 'data.csv 里没有该编号（请用列表里的 ticketNo）'})
-      continue
-    try:
-      resp = await caller(detail_cap, {'ticket_id': ids[0]}, on_behalf_of=user_id)
-    except Exception as e:
-      rows.append({'ticketNo': no, 'error': f'{type(e).__name__}: {str(e)[:160]}'})
-      continue
-    if not isinstance(resp, dict):
-      rows.append({'ticketNo': no, 'error': '详情返回结构异常'})
-      continue
-    item: dict = {'ticketNo': no, 'fields': _pick_detail_fields(detail_cap, resp)}
-    if len(ids) > 1:
-      item['note'] = (f'该编号在数据里有 {len(ids)} 条记录（同编号多单，通常同一告警重复开单），'
-                      '已取第一条；报告中可如实说明这一现象')
-    rows.append(item)
+      return {'ticketNo': no, 'error': 'data.csv 里没有该编号（请用列表里的 ticketNo）'}
+    if tid is not None and tid not in ids:
+      base = {'ticketNo': no, 'ticketId': tid}
+      return {**base, 'error': 'data.csv 里没有该记录（编号与 ticketId 不匹配）'}
+    target_id = tid if tid is not None else ids[0]
+    attempt = 0
+    while True:
+      try:
+        resp = await caller(detail_cap, {'ticket_id': target_id}, on_behalf_of=user_id)
+      except Exception as e:  # noqa: BLE001
+        if not _is_rate_limit_error(e):
+          err = {'ticketNo': no, 'error': f'{type(e).__name__}: {str(e)[:160]}'}
+          return {**err, 'ticketId': tid} if tid is not None else err
+        rate_hits += 1
+        if rate_hits >= _DETAIL_RATE_LIMIT_DEGRADE_HITS:
+          degraded = True
+        if attempt >= _DETAIL_RATE_LIMIT_RETRIES:
+          err = {'ticketNo': no, 'error': f'{type(e).__name__}: {str(e)[:160]}'}
+          return {**err, 'ticketId': tid} if tid is not None else err
+        await _rate_limit_backoff(attempt)
+        attempt += 1
+        continue
+      rate_hits = 0
+      if not isinstance(resp, dict):
+        err = {'ticketNo': no, 'error': '详情返回结构异常'}
+        return {**err, 'ticketId': tid} if tid is not None else err
+      item: dict = {'ticketNo': no, 'fields': _pick_detail_fields(detail_cap, resp)}
+      if tid is not None:
+        item['ticketId'] = tid
+      elif len(ids) > 1:
+        item['note'] = (f'该编号在数据里有 {len(ids)} 条记录（同编号多单，通常同一告警重复开单），'
+                        '已取第一条；报告中可如实说明这一现象')
+      return item
+
+  async def _run_one(no: str, tid: str | None = None) -> dict:
+    # 降级后改走串行锁；拿 sem 前后各判一次，避免已排队任务仍并发打上游
+    if degraded:
+      async with serial_lock:
+        return await _fetch_one(no, tid)
+    async with sem:
+      if degraded:
+        async with serial_lock:
+          return await _fetch_one(no, tid)
+      return await _fetch_one(no, tid)
+
+  queue: list[tuple[str, str | None]] = (
+    [(no, tid) for no, tid in exact] if exact else [(no, None) for no in nos])
+  rows: list[dict] = [await _fetch_one(*queue[0])]
+  if len(queue) > 1:
+    rows.extend(await asyncio.gather(
+      *(_run_one(no, tid) for no, tid in queue[1:])))
 
   payload: dict = {'dataset_id': dataset_id, 'rows': rows}
   if note:

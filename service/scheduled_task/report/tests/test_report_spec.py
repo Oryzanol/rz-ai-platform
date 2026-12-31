@@ -26,10 +26,10 @@ import re
 
 from core.sandbox.report_style import RZ_CSS
 from service.scheduled_task.report.common import _bar_offsets, _bar_width
-from service.scheduled_task.report.render import build_html
+from service.scheduled_task.report.render import _summary, build_html
 from service.scheduled_task.report.spec import (
-  EVENT_MONTHLY_SPEC, EVENT_SPEC, EVENT_YEARLY_SPEC, _SPECS, TERM_GLOSSARY,
-  get_report_spec,
+  BREAKDOWN_YEARLY_SPEC, EVENT_MONTHLY_SPEC, EVENT_SPEC, EVENT_YEARLY_SPEC,
+  _SPECS, TERM_GLOSSARY, get_report_spec,
 )
 from tools.analysis_tools import _DETAIL_FIELDS
 
@@ -61,6 +61,36 @@ def test_change_donut_chart_keeps_width():
   widths = {c.key: c.width for c in spec.charts if c.key in ('level', 'stage')}
   assert set(widths) == {'level'}, f'change: 阶段图已删除，只应有等级图声明 {widths}'
   assert widths['level'], f'change: 等级环形图必须限宽（实际 {widths}）'
+
+
+def test_breakdown_yearly_level_donut_keeps_width():
+  """年度故障报告级别图改环形图（同事件年度级别图 62%）；周报/月报仍柱状图、不限宽。"""
+  yearly = get_report_spec('breakdown__nationwide__yearly')
+  widths = {c.key: c.width for c in yearly.charts}
+  assert widths['level'] == '62%', widths
+  for spec in (_SPECS['breakdown'], get_report_spec('breakdown__nationwide__monthly')):
+    w = {c.key: c.width for c in spec.charts}
+    assert not w.get('level'), f'{spec.ticket}/{spec.period}: 级别柱状图不该限宽 {w}'
+
+
+def test_breakdown_yearly_level_has_no_table():
+  """年度故障报告级别环形图图例已带单量/占比 → 不再重复印级别表；周报照旧印表。"""
+  stats = {'total': 5, 'window': {'period': 'yearly', 'scope': '全国各园区',
+                                  'cur': ['2026-01-01', '2026-12-31'],
+                                  'prev': ['2025-01-01', '2025-12-31']},
+           'level': [{'label': '2级', 'count': 2, 'pct': 40.0},
+                     {'label': '3级', 'count': 3, 'pct': 60.0}]}
+  y_spec = dataclasses.replace(BREAKDOWN_YEARLY_SPEC,
+                               sections=('故障级别分布', '数据说明'),
+                               roles=('level', 'notes'), charts=(), kpi=())
+  html_y = build_html(stats, {}, {}, y_spec, set())
+  assert '<th>工单量</th>' not in html_y, html_y
+  w_spec = dataclasses.replace(_SPECS['breakdown'],
+                               sections=('故障级别分布', '数据说明'),
+                               roles=('level', 'notes'), charts=(), kpi=())
+  weekly_stats = {**stats, 'window': {**stats['window'], 'period': 'weekly'}}
+  html_w = build_html(weekly_stats, {}, {}, w_spec, set())
+  assert '<th>工单量</th>' in html_w and '<th>占比</th>' in html_w, html_w
 
 
 def test_every_spec_explains_scoring_in_data_notes():
@@ -620,8 +650,8 @@ def test_event_acceptance_charts_belong_to_duration_chapter():
 
 
 def test_event_entry_lag_chart_belongs_to_duration_chapter():
-  """事件三套 spec 的建单延迟图都归各自「处理时效分析」章（周 6 / 月 9 / 年 6）。"""
-  expected = {EVENT_SPEC: 6, EVENT_MONTHLY_SPEC: 9, EVENT_YEARLY_SPEC: 6}
+  """事件三套 spec 的建单延迟图都归各自「处理时效分析」章（周 6 / 月 10 / 年 7）。"""
+  expected = {EVENT_SPEC: 6, EVENT_MONTHLY_SPEC: 10, EVENT_YEARLY_SPEC: 7}
   for sp, want in expected.items():
     dur = sp.sections.index('处理时效分析') + 1
     charts = {c.key: c.section for c in sp.charts if c.key == 'entry_lag_hist'}
@@ -712,12 +742,16 @@ def test_period_specs_resolve_and_are_complete():
     for role in ('mom_decomp', 'mix_shift', 'week_trend'):
       assert role in m.roles and role in _BRIEFS, (ticket, role)
     y = get_report_spec(f'{ticket}__nationwide__yearly')
-    want = 'structure' if ticket == 'event' else 'mix_shift'
+    want = {'event': 'structure', 'breakdown': 'breakdown_topics'}.get(ticket, 'mix_shift')
     assert want in y.roles and want in _BRIEFS, (ticket, want)
+    if ticket == 'breakdown':
+      assert 'mix_shift' not in y.roles, y.roles
     assert 'month_trend' in y.roles and 'month_trend' in _BRIEFS, ticket
     # 只有年度事件报告带导读 + 数据说明改挂附录
     assert (y.notes_appendix, 'guide' in y.roles) == (ticket == 'event', ticket == 'event'), \
       (ticket, y.notes_appendix, y.roles)
+    # 只有年度故障报告带首页导论（无编号前言，不占章号）
+    assert y.front_intro == (ticket == 'breakdown'), (ticket, y.front_intro)
     keys = {c.key for c in y.charts}
     for banned in ('duration_trend', 'yoy_contrib', 'quarter',
                    'long_term_repeat', 'month_rhythm'):
@@ -740,27 +774,82 @@ def test_yearly_spec_text_has_no_period_words():
     assert not hits, (ticket, hits)
 
 
+def test_breakdown_yearly_repeat_table_drops_redundant_columns():
+  """年度故障重复章：长期反复不再出明细表（只给计数 + 指路「重复故障集中分析」）、
+  正文不再印前置重复表（与集中分析重复）；`_repeat_table(yearly_breakdown=True)`
+  仍保留给附录用（簇名已含园区 → 删「涉及园区」、`dcs` 实际是部门名 → 改「涉及部门」）。
+  周报/月报与其余四类报告保持原列（4 列/6 列）。"""
+  from service.scheduled_task.report import render
+
+  sp = get_report_spec('breakdown__nationwide__yearly')
+  rows = [{'name': '廊坊园区｜冷水机组（M1冷冻站）', 'count': 3,
+           'parks': ['廊坊园区'], 'dcs': ['A1分部']}]
+  yb = render._repeat_table(sp, rows, yearly_breakdown=True)
+  assert '<th>涉及部门</th>' in yb and '<th>涉及园区</th>' not in yb, yb
+  assert '<th>涉及机房</th>' not in yb, yb
+  assert 'A1分部' in yb, yb
+  # 非年度故障（周/月报）：仍是「涉及园区」「涉及机房」4 列
+  wb = render._repeat_table(get_report_spec('breakdown__nationwide__weekly'), rows)
+  assert '<th>涉及园区</th>' in wb and '<th>涉及机房</th>' in wb, wb
+  assert '<th>涉及部门</th>' not in wb, wb
+
+  yr = {'long_term': [{'name': '廊坊园区｜冷水机组（M1冷冻站）', 'count': 5,
+                       'months': 4, 'parks': 1, 'first': '2026-01-02',
+                       'last': '2026-11-20'}],
+        'long_term_n': 1}
+  y_html = render._year_repeat_html(sp, yr, rows, yearly_breakdown=True)
+  assert '<table' not in y_html and '<th>' not in y_html, y_html
+  assert '全年共 1 类长期反复' in y_html and '重复集中度' in y_html, y_html
+  assert '重复故障集中分析' in y_html, y_html
+  w_html = render._year_repeat_html(sp, yr, rows)
+  assert '<th>园区数</th>' in w_html, w_html
+
+  # 渲染层按 _is_yearly_report + ticket 门控：年度故障章不再出前置重复表与长期反复明细表，
+  # 正文只有计数 + 指路文案（只留重复章，其余章节用最小 spec 剪掉以避免依赖全量 stats）
+  rspec = dataclasses.replace(sp, sections=('重复故障与长期反复', '数据说明'),
+                              roles=('repeat', 'notes'), charts=(), kpi=())
+  stats = {
+    'total': 3, 'window': {'period': 'yearly', 'scope': render.NATIONWIDE_SCOPE_LABEL},
+    'repeat': rows, 'year_repeat': yr,
+  }
+  html = build_html(stats, {}, {}, rspec, set())
+  for h in ('全年次数', '涉及月数', '涉及园区', '园区数'):
+    assert f'<th>{h}</th>' not in html, (h, html[:400])
+  assert '重复故障集中分析' in html, html[:400]
+
+
 def test_event_monthly_spec_has_event_topics_chapter():
-  """事件月报新增「事件分类归类与处置汇总」章：15 章、repeat 之后、新图按 event_topics 门控。"""
+  """事件月报：15 章、事件归因章前移到第 6 章（mix_shift 之后）、新图按 event_topics 门控。"""
   sp = EVENT_MONTHLY_SPEC
   assert len(sp.sections) == 15, sp.sections
-  assert sp.sections[10] == '事件分类归类与处置汇总', sp.sections[10]
-  assert sp.roles[9] == 'repeat' and sp.roles[10] == 'event_topics', sp.roles
+  assert sp.sections[5] == '事件归因与处置汇总分析', sp.sections[5]
+  assert sp.roles[4] == 'mix_shift' and sp.roles[5] == 'event_topics', sp.roles
+  assert sp.roles[4] == 'mix_shift' and sp.roles[6] == 'week_trend', sp.roles
+  assert 'analysis' not in sp.roles, sp.roles
+  assert sp.roles.index('action') == sp.roles.index('risk_analysis') + 1, sp.roles
   chart = next(c for c in sp.charts if c.key == 'event_topics')
-  assert chart.section == 11 and chart.requires_key == 'event_topics', chart
+  assert chart.section == 6 and chart.requires_key == 'event_topics', chart
   assert '事件类别' in chart.title, chart.title
+  # 后移章重编号：周内递进 7、级别 8、园区 9、处理时效 10
+  sec = {c.key: c.section for c in sp.charts}
+  assert sec['week_metrics'] == 7 and sec['cum_trend'] == 7, sec
+  assert sec['level'] == 8 and sec['level_duration'] == 8, sec
+  assert sec['park'] == 9 and sec['park_specialty'] == 9, sec
+  assert sec['entry_lag_hist'] == 10 and sec['accept_box'] == 10, sec
   notes = '\n'.join(sp.data_notes)
   assert '事件等级表' not in notes and '事件一级' not in notes, notes
   assert '事件类别' in notes, notes
   assert '事件等级表' not in '\n'.join(sp.unavailable), sp.unavailable
-  assert '按事件类别的关键词词面启发式' in sp.unavailable[2], sp.unavailable[2]
-  # 本章 6 张图都归第 11 章、按 event_topics 门控，标题不出现「事件一级」
+  assert '按事件类别归类对比' in sp.unavailable[2], sp.unavailable[2]
+  # 本章 8 张图都归第 6 章、按 event_topics 门控，标题不出现「事件一级」
   et_charts = [c for c in sp.charts if c.key.startswith('event_topics')]
   assert {c.key for c in et_charts} == {
     'event_topics', 'event_topics_sunburst', 'event_topics_level',
-    'event_topics_cause', 'event_topics_result', 'event_topics_park'}, et_charts
+    'event_topics_cause', 'event_topics_result',
+    'event_topics_cause_heatmap', 'event_topics_result_heatmap',
+    'event_topics_park'}, et_charts
   for c in et_charts:
-    assert c.section == 11 and c.requires_key == 'event_topics', c
+    assert c.section == 6 and c.requires_key == 'event_topics', c
     assert '事件一级' not in c.title, c.title
   # 其余四类月/年度无此章
   for ticket in ('breakdown', 'question', 'threshold'):
@@ -771,40 +860,53 @@ def test_event_monthly_spec_has_event_topics_chapter():
 
 
 def test_event_yearly_spec_restructured():
-  """年度事件报告结构：11 章 + 附录，导读/结构合并/风险前置/事件分类归类。"""
+  """年度事件报告结构：11 章 + 附录，导读/结构合并/事件归因前移第 6 章/风险第 8 章。"""
   from service.scheduled_task.report.narrate import _BRIEFS
   sp = EVENT_YEARLY_SPEC
-  assert sp.roles == ('guide', 'summary', 'kpi', 'month_trend', 'structure', 'duration',
-                      'risk_analysis', 'repeat', 'event_topics', 'root_cause', 'action'), sp.roles
+  assert sp.roles == ('guide', 'summary', 'kpi', 'month_trend', 'structure', 'event_topics',
+                      'duration', 'risk_analysis', 'repeat', 'root_cause',
+                      'action'), sp.roles
   assert len(sp.sections) == 11, sp.sections
+  assert 'analysis' not in sp.roles, sp.roles
   assert 'notes' not in sp.roles and sp.notes_appendix is True
   assert '0–1 级' in sp.unavailable[2], sp.unavailable[2]
-  assert sp.sections[4] == '工单多维结构分布' and sp.sections[6] == '风险识别与质量评估'
-  assert sp.sections[8] == '事件分类归类与处置汇总', sp.sections[8]
+  assert sp.sections[4] == '工单多维结构分布'
+  assert sp.sections[5] == '事件归因与处置汇总分析', sp.sections[5]
+  assert sp.sections[6] == '处理时效分析' and sp.sections[7] == '风险识别与质量评估'
+  assert sp.sections[8] == '重复告警与长期顽疾分析', sp.sections[8]
+  assert sp.sections[10] == '综合评价与改进举措', sp.sections[10]
   assert 'structure' in _BRIEFS and 'guide' not in _BRIEFS and 'event_topics' in _BRIEFS
   assert {c.key: c.title for c in sp.charts}['dc_level'] == '部门事件级别热力图'
-  # 章节重映射：评分卡归 kpi 章、趋势 4、结构 5（含热力图）、时效 6
+  # 章节重映射：评分卡归 kpi 章、趋势 4、结构 5（含热力图）、事件归因 6、时效 7
   sec = {c.key: c.section for c in sp.charts}
   assert sec['scorecard'] == 3 and sec['month_trend'] == 4 and sec['month_rates'] == 4
   assert {k for k, v in sec.items() if v == 5} == {
     'mix_shift', 'level', 'level_duration', 'park', 'park_specialty', 'dc_level'}, sec
   assert {k for k, v in sec.items() if v == 6} == {
+    'event_topics', 'event_topics_sunburst', 'event_topics_level',
+    'event_topics_cause', 'event_topics_result',
+    'event_topics_cause_heatmap', 'event_topics_result_heatmap',
+    'event_topics_park'}, sec
+  assert {k for k, v in sec.items() if v == 7} == {
     'accept_hist', 'accept_box', 'entry_lag_hist'}, sec
-  # 本章 6 张图都归第 9 章、按 event_topics 门控，标题不出现「事件一级」
+  # 本章 8 张图都归第 6 章、按 event_topics 门控，标题不出现「事件一级」
   et_charts = [c for c in sp.charts if c.key.startswith('event_topics')]
   assert {c.key for c in et_charts} == {
     'event_topics', 'event_topics_sunburst', 'event_topics_level',
-    'event_topics_cause', 'event_topics_result', 'event_topics_park'}, et_charts
+    'event_topics_cause', 'event_topics_result',
+    'event_topics_cause_heatmap', 'event_topics_result_heatmap',
+    'event_topics_park'}, et_charts
   for c in et_charts:
-    assert c.section == 9 and c.requires_key == 'event_topics', c
+    assert c.section == 6 and c.requires_key == 'event_topics', c
     assert '事件一级' not in c.title, c.title
   yearly_notes = '\n'.join(sp.data_notes)
   assert '事件等级表' not in yearly_notes and '事件一级' not in yearly_notes, yearly_notes
-  assert '按事件类别的关键词词面启发式' in sp.unavailable[2], sp.unavailable[2]
+  assert '按事件类别归类对比' in sp.unavailable[2], sp.unavailable[2]
   # 其余周期 spec 不受影响
   for key in ('breakdown', 'question', 'threshold'):
     y = get_report_spec(f'{key}__nationwide__yearly')
     assert y.notes_appendix is False and 'guide' not in y.roles, key
+    assert y.front_intro == (key == 'breakdown'), key
   assert EVENT_MONTHLY_SPEC.notes_appendix is False
   assert 'mix_shift' in EVENT_MONTHLY_SPEC.roles, EVENT_MONTHLY_SPEC.roles
   # 周报事件 spec 不带新章与新图
@@ -842,15 +944,75 @@ def test_event_yearly_spec_restructured():
   assert '<th>事件级别</th><th>工单量</th>' not in ch5, ch5[:800]
   assert '部门（最多 12 个）' in ch5, '热力图表注写部门'
   assert '机房' not in ch5, ch5
-  ch6 = html[html.index('id="sec-6"'):html.index('id="sec-7"')]
-  assert '机房 × 事件级别' not in ch6, '热力图应移出处理时效章'
-  assert '单个园区' in ch5, '无园区数据时给单园区说明'
-  # 第 7 章「第 11 章的改进项据此展开」按 roles 动态生成
+  # 第 7 章处理时效：热力图不在本章；第 8 章风险「第 11 章的改进项据此展开」（action 第 11 章）
   ch7 = html[html.index('id="sec-7"'):html.index('id="sec-8"')]
-  assert '第 11 章的改进项据此展开' in ch7, ch7[:400]
+  assert '机房 × 事件级别' not in ch7, '热力图应移出处理时效章'
+  assert '单个园区' in ch5, '无园区数据时给单园区说明'
+  ch8 = html[html.index('id="sec-8"'):html.index('id="sec-9"')]
+  assert '第 11 章的改进项据此展开' in ch8, ch8[:400]
   # 附录不再重复术语说明
   app = html[html.index('id="sec-notes-appendix"'):]
   assert '术语说明' not in app
+
+
+def test_breakdown_yearly_spec_has_breakdown_topics_chapter():
+  """年度故障报告：12 章、级别并入园区章、删结构占比变化与根因章 → 「故障归因与处置汇总分析」（第 9 章）。"""
+  from service.scheduled_task.report.narrate import _BRIEFS
+  sp = BREAKDOWN_YEARLY_SPEC
+  assert len(sp.sections) == 12, sp.sections
+  assert sp.roles == ('summary', 'kpi', 'month_trend', 'park', 'equipment',
+                      'dept', 'duration', 'repeat', 'breakdown_topics',
+                      'risk_analysis', 'action', 'notes'), sp.roles
+  # 「故障根因与设备质量分析」章整章删除（年度故障专属；共享 root_cause 留给其它报告）
+  assert '故障根因与设备质量分析' not in sp.sections, sp.sections
+  assert 'root_cause' not in sp.roles, sp.roles
+  assert sp.sections[8] == '故障归因与处置汇总分析', sp.sections[8]
+  assert 'breakdown_topics' in _BRIEFS, '缺少 breakdown_topics 解读 brief'
+  # 结构占比变化章整章删除（角色与图都不再声明），后续章节顺序不变
+  assert 'mix_shift' not in sp.roles, sp.roles
+  assert all(c.key != 'mix_shift' for c in sp.charts), sp.charts
+  # 故障级别与园区合并为一章（删独立「故障级别分布」章、level 角色并入 park）
+  assert '故障级别分布' not in sp.sections, sp.sections
+  assert sp.sections.index('故障级别与园区分布') == 3, sp.sections
+  assert 'level' not in sp.roles, sp.roles
+  by_key = {c.key: c for c in sp.charts}
+  for k in ('level', 'park', 'park_level'):
+    assert by_key[k].section == 4, (k, by_key[k])
+  # 年度时长档位图限宽（环形图）
+  assert by_key['duration_hist'].width == '62%', by_key['duration_hist']
+  # 本章 6 张图都归第 9 章、按 breakdown_topics 门控
+  bt_charts = [c for c in sp.charts if c.key.startswith('breakdown_topics')]
+  assert {c.key for c in bt_charts} == {
+    'breakdown_topics', 'breakdown_topics_sunburst', 'breakdown_topics_level',
+    'breakdown_topics_cause', 'breakdown_topics_result', 'breakdown_topics_park'}, bt_charts
+  for c in bt_charts:
+    assert c.section == 9 and c.requires_key == 'breakdown_topics', c
+  # 不可得文案更新：全量详情仅用于归因归类与处置结果统计
+  assert '归因归类与处置结果统计' in sp.unavailable[4], sp.unavailable[4]
+  assert '代表单仍 5 条' not in sp.unavailable[4], sp.unavailable[4]
+  notes = '\n'.join(sp.data_notes)
+  assert '按设备类型归类对比' in notes and '非模型判断' in notes, notes
+  # 多标签口径 + 更换备件=处置动作（2026-12-26）
+  assert '**多标签**' in notes and '次因' in notes, notes
+  assert '「更换备件」属处置动作、不归入原因' in notes, notes
+  assert '「触发因素」「预防措施」' in notes, notes
+  assert '人工复核清单' not in notes, notes
+  # 故障周报/月报与其余年度不受影响
+  for key in ('breakdown__nationwide__monthly', 'breakdown__nationwide__weekly'):
+    other = get_report_spec(key)
+    assert 'breakdown_topics' not in other.roles, (key, other.roles)
+    assert all(not c.key.startswith('breakdown_topics') for c in other.charts), key
+  assert 'mix_shift' in get_report_spec('breakdown__nationwide__monthly').roles
+  # 渲染：无数据时降级出一句说明、不报错
+  stats = {'total': 0, 'window': {'period': 'yearly', 'scope': '全国各园区',
+                                  'cur': ['2026-01-01', '2026-12-31'],
+                                  'prev': ['2025-01-01', '2025-12-31']},
+           'kpi': {}}
+  spec_one = dataclasses.replace(BREAKDOWN_YEARLY_SPEC,
+                                 sections=('故障归因与处置汇总分析',),
+                                 roles=('breakdown_topics',), charts=(), kpi=())
+  html = build_html(stats, {}, {}, spec_one, set())
+  assert '故障归因与处置汇总数据' in html, html
 
 
 def test_event_yearly_structure_dedup():
@@ -885,6 +1047,96 @@ def test_event_yearly_structure_dedup():
   assert ('<th>事件级别</th><th>P50</th><th>P90</th><th>超时单数</th><th>超时率</th>'
           in ch5), '级别时长表去掉单数/占比两列'
   assert '<th>事件级别</th><th>单数</th>' not in ch5, ch5
+
+
+def test_breakdown_yearly_recurrence_notes_and_unavailable():
+  """年度故障：重复故障集中分析 / 台账不关联 / 业务影响 / 附录压缩口径写进数据说明与不可得项。"""
+  sp = BREAKDOWN_YEARLY_SPEC
+  notes = '\n'.join(sp.data_notes)
+  for kw in ('**重复故障集中分析**', '分两张主表 + 附录',
+             '表 1 管理概览（优先级 / 问题簇 / 涉及设备（型号种数）/ 次数 / '
+             '首次～末次（跨度）/ 责任部门）',
+             '表 2 归因与建议（问题簇 / 主要根因 / 历史处置 / 建议动作）',
+             'P0 立即治理 / P1 季度专项 / P2 年度改造 / P3 持续观察',
+             '逐次发生明细（发生时间 / 级别 / 处理时长 / 型号 / 根因 / 处置措施 / '
+             '更换备件）7 列见附录',
+             '不再单独出「长期反复」明细表与重复故障 Top10 表',
+             '未进正文的发生超过 5 次的簇见附录',
+             '设备唯一标识/资产编号', '没有稳定关联键', '本报告未做设备台账关联',
+             '业务影响（机柜数 / 点位 / 投运日期等）字段',
+             '年度附录只保留统计与严重清单详情', '超时最严重的 Top5',
+             '重复故障集中分析的逐次发生明细全列'):
+    assert kw in notes, kw
+  assert '复发间隔' not in notes and '复发分析' not in notes, notes
+  assert '人工复核清单' not in notes, notes
+  un = '\n'.join(sp.unavailable)
+  for kw in ('**设备台账关联**', '没有稳定关联键', '**业务影响与规模归一**', '规模分母',
+             '**重复故障治理状态**', '治理期限', '设备资产编号', '设备名称',
+             '不设治理状态列'):
+    assert kw in un, kw
+  # 章节 / 角色元组不变（12 章，级别已并入园区章，根因章已删），归因章位置不动
+  assert len(sp.sections) == 12 and len(sp.roles) == 12
+  assert sp.sections[8] == '故障归因与处置汇总分析', sp.sections
+
+
+def test_chapter_summary_panel():
+  """章末「本章要点」统一包在浅蓝面板 pts-panel 里（空要点不输出）。"""
+  html = _summary(['要点一'])
+  assert 'class="pts-panel"' in html, html
+  assert '本章要点' in html and '<li>要点一</li>' in html, html
+  assert _summary([]) == '' and _summary(['  ']) == ''
+  # 章内子标题仍用裸 sum-head（不包面板）
+  assert '.pts-panel .sum-head' in RZ_CSS and '.sum-head {' in RZ_CSS
+
+
+def test_merged_change_yearly_spec():
+  """年度变更（合并版）spec：11 章 / 图章号 / 年度措辞 / 无附录。"""
+  from service.scheduled_task.report import render
+  from service.scheduled_task.report.spec import MERGED_CHANGE_YEARLY_SPEC
+  sp = MERGED_CHANGE_YEARLY_SPEC
+  assert sp.ticket == 'change' and sp.period == 'yearly', (sp.ticket, sp.period)
+  assert len(sp.sections) == len(sp.roles) == 14, (sp.sections, sp.roles)
+  assert sp.roles == ('summary', 'kpi', 'month_trend', 'park', 'change_topics',
+                      'change_type', 'flow', 'schedule', 'urgent_change', 'high_risk_change',
+                      'device_change', 'quality_compliance', 'action',
+                      'notes'), sp.roles
+  assert sp.notice_source and sp.notes_appendix is False and sp.max_rows == 200000
+  assert sp.front_intro is True, '年度变更应与故障年度一样带首页导论'
+  assert sp.sections[4] == '变更归因与处置汇总分析', sp.sections[4]
+  assert sp.sections[5] == '变更类型与结构占比变化', sp.sections[5]
+  assert sp.sections[7] == '执行时效与偏差', sp.sections[7]
+  assert sp.sections[8] == '紧急变更分析' and sp.sections[9] == '高风险变更分析', sp.sections
+  assert sp.sections[10] == '设备维度变更分析与重复变更治理', sp.sections
+  assert sp.sections[11] == '质量、风险与通报合规分析', sp.sections
+  missing = [r for r in sp.roles if r not in render._SECTION_RENDERERS]
+  assert not missing, missing
+  for c in sp.charts:
+    assert 1 <= c.section <= len(sp.sections), (c.key, c.section)
+  assert not [g for g in sp.glossary if g not in TERM_GLOSSARY], sp.glossary
+  bad = re.compile(r'本期|上一期|上期|环比|本周期')
+  texts = ([sp.title] + list(sp.sections) + list(sp.data_notes) + list(sp.unavailable)
+           + [c.title for c in sp.charts] + [k.label for k in sp.kpi])
+  hits = [x for x in texts if bad.search(str(x or ''))]
+  assert not hits, hits
+  notes = '\n'.join(sp.data_notes)
+  assert '综合评分' in notes and '100' in notes
+  keys = {c.key: c.section for c in sp.charts}
+  assert keys['month_trend'] == keys['month_rates'] == 3, keys
+  assert keys['level'] == keys['park_level'] == keys['park_specialty'] == 4
+  assert 'park' not in keys, keys
+  assert keys['mix_shift'] == 6, keys
+  assert keys['approve_hist'] == keys['delay_hist'] == keys['plan_actual'] == 8, keys
+  assert 'on_time_by_park' not in keys, keys
+  assert keys['change_topics_item'] == keys['change_topics_item_type'] == 5, keys
+  assert 'change_topics_cause' not in keys, keys
+  # 整体变更名称分类为环形图（限宽 62%，与其他环形图一致）
+  item_chart = next(c for c in sp.charts if c.key == 'change_topics_item')
+  assert item_chart.width == '62%', item_chart.width
+  assert keys['urgent_donuts'] == 9 and 'urgent_month' not in keys, keys
+  assert keys['high_donuts'] == 10 and 'high_month' not in keys, keys
+  assert keys['device_type'] == 11, keys
+  assert keys['chart_hour'] == keys['chart_park_rule'] == 12, keys
+  assert keys['scorecard'] == 2, keys
 
 
 def main() -> int:

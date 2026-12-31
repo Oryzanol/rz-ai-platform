@@ -120,6 +120,17 @@ td { padding: 6px 8px; border: none; border-bottom: 1px solid #e9f0f8; }
 tbody tr:last-child td { border-bottom: none; }
 /* 不折行的单元格（`_table(nowrap_from=…)`）：口径列很长时数值列会被挤成「1.9 小/时」 */
 td.nw { white-space: nowrap; }
+/* 表格行不跨页拆分（2026-12-31 用户反馈：同一行一半在上一页、一半在下一页）；
+   长表跨页时表头自动重复（thead 为 table-header-group） */
+tr { break-inside: avoid; page-break-inside: avoid; }
+thead { display: table-header-group; }
+tfoot { display: table-footer-group; }
+/* 合并单元格多维表（超时集中度）：园区一格跨其下全部部门行 */
+td.grp { vertical-align: middle; }
+td.grp .grp-park { display: block; font-weight: 600; color: #134b70; }
+td.grp .grp-sub { display: block; font-size: 8pt; color: #6b7a8d; margin-top: 2px; }
+tbody tr.grp-start td { border-top: 1px solid #dbe7f3; }
+tbody tr.grp-start:first-child td { border-top: none; }
 
 /* 图：标题在图**上方**、深蓝加粗居中（对齐参考件；图内不画标题）。
    标题与图**必须包在同一个不可分页的块里** —— 踩过：分成两个 div 时，分页会把标题留在上一页、
@@ -191,6 +202,39 @@ td.nw { white-space: nowrap; }
 .pri-p1 { border-left-color: #e5b166; } .pri-p1 .act-head { color: #a97a33; }
 .pri-p2 { border-left-color: #e8d0ab; } .pri-p2 .act-head { color: #8a7a5f; }
 
+/* 「针对性分析与维护建议」三块不同底色面板（年度故障 6.1 / 6.2 / 6.3）：蓝 = 设备类型、
+   绿 = 园区、橙 = 整体总结与风险建议；共用内边距与打印保色、整块不跨页 */
+.advice-panel-blue, .advice-panel-green, .advice-panel-orange {
+  padding: 8px 12px; border-radius: 4px; margin: 8px 0;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  break-inside: avoid; page-break-inside: avoid; }
+.advice-panel-blue { background: #eaf1fa; border-left: 4px solid #2d7fb9; }
+.advice-panel-green { background: #f4faf7; border-left: 4px solid #2a9d6e; }
+.advice-panel-orange { background: #fdf7ee; border-left: 4px solid #d98c2a; }
+
+/* 浅蓝提示面板（与首页导论 .intro-panel 同款：浅蓝底 + 蓝色左边框 + 圆角），
+   年度故障报告的关键口径/结论抬高成一块，避免被灰色小字淹没 */
+.note-panel { background: #eaf1fa; border-left: 4px solid #2d7fb9;
+              border-radius: 4px; padding: 9px 14px; margin: 8px 0;
+              -webkit-print-color-adjust: exact; print-color-adjust: exact;
+              break-inside: avoid; page-break-inside: avoid; }
+.note-panel p { margin: 3px 0; font-size: 9.5pt; line-height: 1.6; color: #1f2d3d; }
+/* 专项复盘「专项分析」面板：浅橙底 + 橙左边框（与后续计划的淡绿面板区分） */
+.dd-panel { background: #fdf4e5; border-left: 4px solid #d98c2a;
+            border-radius: 4px; padding: 9px 14px; margin: 8px 0;
+            -webkit-print-color-adjust: exact; print-color-adjust: exact;
+            break-inside: avoid; page-break-inside: avoid; }
+.dd-panel p { margin: 3px 0; font-size: 9.5pt; line-height: 1.6; color: #1f2d3d; }
+
+/* 章末「本章要点」面板：沿用 .note-panel 浅蓝底 + 蓝左边框，让要点块与正文表格区分开 */
+.pts-panel { background: #eaf1fa; border-left: 4px solid #2d7fb9;
+             border-radius: 4px; padding: 8px 12px; margin: 10px 0 4px 0;
+             -webkit-print-color-adjust: exact; print-color-adjust: exact;
+             break-inside: avoid; page-break-inside: avoid; }
+.pts-panel .sum-head { margin: 0 0 2px 0; color: #134b70; font-weight: 700; font-size: 10pt; }
+.pts-panel ul { margin: 4px 0 2px 18px; padding: 0; }
+.pts-panel li { font-size: 10pt; color: #22303f; margin: 3px 0; }
+
 /* 图下方的说明：紧跟在图后面（每张图都有自己的 1~2 条），分点、字号略小于正文 */
 .chart-notes { font-size: 9.5pt; color: #33475b; margin: 2px 0 12px 18px; }
 .chart-notes li { margin: 2px 0; }
@@ -203,6 +247,17 @@ td.nw { white-space: nowrap; }
 .callout ul { margin: 3px 0 3px 16px; }
 .callout a.appendix-link { color: #134b70; font-weight: 700; text-decoration: underline; }
 .note { font-size: 9pt; color: #6b7a8d; }
+
+/* 首页导论（年度故障报告封面后的无编号前言）：一页纸结论。
+   颜色渲染关键：Chrome 打印默认吃掉背景色，整块显式 print-color-adjust: exact。
+   布局只用块级 + 浮动（不依赖 flex），避免 WeasyPrint 跨页错乱。 */
+.intro { page-break-after: always; break-after: page; margin-top: 18px;
+         -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.intro-title { color: #134b70; font-size: 15pt; margin: 0 0 8px; }
+.intro-panel { background: #eaf1fa; border-left: 4px solid #2d7fb9;
+               border-radius: 4px; padding: 12px 16px; margin: 10px 0;
+               -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.intro-panel p { margin: 6px 0; font-size: 9.5pt; line-height: 1.7; color: #1f2d3d; }
 '''
 
 # 注入沙箱的源码：常量 + rz_setup() + rz_fig() + rz_save()，并把 render_pdf 的缺省 CSS 换成 RZ_CSS。

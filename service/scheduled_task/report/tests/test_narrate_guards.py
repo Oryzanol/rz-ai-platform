@@ -20,11 +20,12 @@ import asyncio
 
 from service.scheduled_task.report import meta_guard, name_guard
 from service.scheduled_task.report.narrate import (
-  _add_yearly_event_payload, _action_system, _clean_strengths, _normalize_terms,
-  _section_payload, _trim_extras, _trim_stats, _validate, _validate_section,
-  _yearly_obj)
+  _add_yearly_event_payload, _action_system,
+  _clean_strengths, _normalize_terms, _section_payload, _trim_extras,
+  _trim_stats, _validate, _validate_section, _yearly_obj)
 from service.scheduled_task.report.spec import (
-  BREAKDOWN_SPEC, EVENT_MONTHLY_SPEC, EVENT_SPEC, EVENT_YEARLY_SPEC)
+  BREAKDOWN_MONTHLY_SPEC, BREAKDOWN_SPEC, BREAKDOWN_YEARLY_SPEC,
+  EVENT_MONTHLY_SPEC, EVENT_SPEC, EVENT_YEARLY_SPEC)
 
 
 # ---------------- name_guard ----------------
@@ -192,6 +193,42 @@ def test_validate_section_without_allowed_orgs_skips_guard():
   assert out['要点'] and dropped == 0, out
 
 
+def test_event_topics_brief_declares_model_summary_fields():
+  """事件归因章 brief：新章名 + 5.3 模型生成的「整体总结」「风险建议」两个额外字段。"""
+  from service.scheduled_task.report.narrate import _BRIEFS
+  brief = _BRIEFS['event_topics']
+  for kw in ('事件归因与处置汇总分析', '整体总结', '风险建议'):
+    assert kw in brief, (kw, brief[:200])
+
+
+def test_validate_section_extra_fields_kept_capped_and_empty_dropped():
+  """extra_fields：逐条过守卫、每字段截 4 条、空字段丢弃；未传时输出逐字不变。"""
+  base = {'要点': [{'文本': '要点一。', '依据': ['F1']}], '图说明': {}}
+  plain, _ = _validate_section(base, [], {'F1'}, require_evidence=True)
+  assert set(plain) == {'要点', '图说明'}, plain
+
+  data = dict(base)
+  data['整体总结'] = [{'文本': f'总结{i}。', '依据': ['F1']} for i in range(6)]
+  data['风险建议'] = [{'文本': '建议一。', '依据': ['F1']}]
+  out, _ = _validate_section(data, [], {'F1'}, require_evidence=True,
+                             extra_fields=('整体总结', '风险建议'))
+  assert len(out['整体总结']) == 4 and out['风险建议'] == ['建议一。'], out
+
+  empty = dict(base, 整体总结=[{'文本': '', '依据': []}], 风险建议=None)
+  out2, _ = _validate_section(empty, [], {'F1'}, require_evidence=True,
+                              extra_fields=('整体总结', '风险建议'))
+  assert '整体总结' not in out2 and '风险建议' not in out2, out2
+
+
+def test_validate_section_extra_fields_yearly_normalized():
+  """额外字段同样走出口归一：年度「本期」→「本年」。"""
+  data = {'要点': [], '图说明': {},
+          '整体总结': [{'文本': '本期高等级占比可控。', '依据': ['F1']}]}
+  out, _ = _validate_section(data, [], {'F1'}, require_evidence=True,
+                             yearly=True, extra_fields=('整体总结',))
+  assert out['整体总结'] == ['本年高等级占比可控。'], out
+
+
 # ---------------- 月报 / 年度 周期角色载荷 ----------------
 
 def test_trim_stats_period_keys_follow_stats_presence():
@@ -284,7 +321,10 @@ def test_action_system_period_timeboxes():
     assert '4~6 句' in text, text[:200]
     assert '下一年度规划' not in text and '年度报告补充要求' not in text, text[:200]
     assert '{ACTION_CAPS}' not in text and '层级' not in text, text[:200]
-  assert '流程改进 ≤6 条、内容改进 ≤6 条' in yearly, yearly[:200]
+  assert '流程改进 6 条、内容改进 6 条' in yearly, yearly[:200]
+  assert '各自可以是 0 条' not in yearly and '不得凑数' not in yearly, yearly[:400]
+  assert '各写满 6 条' in yearly, yearly[-400:]
+  assert '各自可以是 0 条' in monthly, monthly[:200]
   assert '5~8 句' in yearly, yearly
   assert '年度报告补充要求' in yearly and '层级' in yearly, yearly
   assert '{TIMEBUX}' not in yearly and '{ACTION_CAPS}' not in yearly
@@ -516,7 +556,7 @@ def test_section_payload_high_level_stats():
   assert hl['影响时长档位'] == _HIGH_LEVEL_STATS['duration_bands'], hl
   assert hl['专业'] == _HIGH_LEVEL_STATS['specialty'], hl
   assert hl['园区'] == _HIGH_LEVEL_STATS['parks'], hl
-  assert hl['成因归类（按单，首命中）'] == _HIGH_LEVEL_STATS['causes'], hl
+  assert hl['成因归类（按单）'] == _HIGH_LEVEL_STATS['causes'], hl
   # 可选键（专业/园区）缺省时不写
   no_sp = {k: v for k, v in _HIGH_LEVEL_STATS.items() if k not in ('specialty', 'parks')}
   p1 = _section_payload(stats, {'high_level': no_sp}, EVENT_YEARLY_SPEC, 'root_cause')
@@ -694,33 +734,43 @@ def _event_topics_stats(prev: bool = True) -> dict:
 def _event_topics_details(available: bool = True) -> dict:
   if not available:
     return {'available': False, 'n_details': 0, 'failed_n': 2}
-  agg = {'items': [{'name': '环境/温湿度', 'count': 3, 'share': 75}],
+  agg = {'items': [{'name': '环境因素', 'count': 3, 'share': 75}],
          '总数': 4, '未标注': 1, '可归类': 3, '未归类': 1, '未归类占比': 25,
          '未归类样例': [{'text': '不明原因', 'count': 1}]}
+  res = {'items': [{'name': '无需处置', 'count': 3, 'share': 75}],
+         '总数': 4, '未标注': 1, '可归类': 3, '未归类': 1, '未归类占比': 25,
+         '未归类样例': [{'text': '待观察', 'count': 1}]}
   return {
     'available': True, 'n_details': 4, 'failed_n': 1,
-    'cause': agg, 'result': agg,
+    'cause': agg, 'result': res,
+    'rose': {
+      'n': 1, 'rows': ['冷通道温湿度传感器'],
+      'cause': {'cols': ['环境因素', '未归类'], 'matrix': [[2, 1]]},
+      'result': {'cols': ['无需处置', '未归类'], 'matrix': [[2, 1]]},
+    },
     'scope_top': {'items': [{'name': 'A1机房', 'count': 2, 'share': 50}],
                   'n_with_scope': 3, 'n_tokens': 4},
     'desc': {'filled': 3, 'total': 4, 'fill_pct': 75, 'avg_len': 12.5},
     'topic_text': [{
       'name': '冷通道温湿度传感器', 'group': '温湿度', 'n': 3, 'total_count': 5,
-      'causes': [{'name': '环境/温湿度', 'count': 2, 'share': 66.7}],
-      'results': [{'name': '已恢复/解除', 'count': 2, 'share': 66.7}],
+      'causes': [{'name': '环境因素', 'count': 2, 'share': 66.7}],
+      'results': [{'name': '无需处置', 'count': 2, 'share': 66.7}],
       'causes_rest': 0, 'results_rest': 0,
       'cause_unclassified': 1, 'cause_unclassified_pct': 33.3,
       'result_unclassified': 1, 'result_unclassified_pct': 33.3,
       'high_level': {'n': 1, 'pct': 33.3},
       'parks': [{'name': 'A园区', 'count': 2, 'share': 66.7}],
-      'advice': ['主因「环境/温湿度」占 66.7%，建议核查空调与温湿度阈值'],
+      'advice': ['主因「环境因素」占 66.7%，建议核查空调与温湿度阈值'],
       'case': {'编号': 'T-1', '事件名称': '冷通道温度过高', '级别': '1级',
                '园区': 'A园区', '原因摘要': '温度过高', '结果摘要': '已恢复'}}],
     'parks': [{
       'name': 'A园区', 'n': 3, 'share': 75,
       'type_mix': {'items': [{'name': '冷通道温湿度传感器', 'count': 2, 'share': 66.7}],
-                   'rest_n': 1},
-      'causes': [{'name': '环境/温湿度', 'count': 2, 'share': 66.7}],
-      'results': [{'name': '已恢复/解除', 'count': 2, 'share': 66.7}],
+                   'rest_n': 1,
+                   'all': [{'name': '冷通道温湿度传感器', 'count': 2, 'share': 66.7},
+                           {'name': '蓄电池', 'count': 1, 'share': 33.3}]},
+      'causes': [{'name': '环境因素', 'count': 2, 'share': 66.7}],
+      'results': [{'name': '无需处置', 'count': 2, 'share': 66.7}],
       'high_level': {'n': 1, 'pct': 33.3},
       'cause_unclassified_pct': 33.3, 'result_unclassified_pct': 33.3,
       'top_diff': {'name': '冷通道温湿度传感器', 'pp': 12.5},
@@ -763,8 +813,8 @@ def test_event_topics_payload_and_yearly_wording():
   c0 = det['类别对比'][0]
   assert c0['事件类别'] == '冷通道温湿度传感器' and c0['详情单数'] == 3, c0
   assert c0['全量单数'] == 5, c0
-  assert c0['原因 Top5'][0] == {'类别': '环境/温湿度', '单数': 2, '占比%': 66.7}, c0
-  assert c0['结果 Top5'][0] == {'类别': '已恢复/解除', '单数': 2, '占比%': 66.7}, c0
+  assert c0['原因 Top5'][0] == {'类别': '环境因素', '单数': 2, '占比%': 66.7}, c0
+  assert c0['结果 Top5'][0] == {'类别': '无需处置', '单数': 2, '占比%': 66.7}, c0
   assert c0['原因未归类/未标注'] == {'单数': 1, '占比%': 33.3}, c0
   assert c0['结果未归类/未标注'] == {'单数': 1, '占比%': 33.3}, c0
   assert c0['典型案例']['编号'] == 'T-1', c0
@@ -775,7 +825,7 @@ def test_event_topics_payload_and_yearly_wording():
   assert ca['原因未归类占比%'] == 33.3 and ca['建议'], ca
   pa = p['园区针对性分析'][0]
   assert pa['园区'] == 'A园区' and pa['详情单数'] == 3, pa
-  assert pa['Top 类别'][0]['类别'] == '冷通道温湿度传感器', pa
+  assert pa['主要类别'][0]['类别'] == '冷通道温湿度传感器', pa
   assert pa['与整体差异'] == {'name': '冷通道温湿度传感器', 'pp': 12.5}, pa
   assert pa['建议'], pa
   ov = p['整体分析与维护建议']
@@ -800,6 +850,378 @@ def test_event_topics_payload_and_yearly_wording():
               '园区针对性分析', '整体分析与维护建议'):
     u = pu[key]
     assert u['可用'] is False and u['取数失败单数'] == 2 and '说明' in u, (key, u)
+
+
+def test_breakdown_topics_brief_declares_model_summary_fields():
+  """故障归因章 brief：设备类型口径、6 张图解析、两个额外字段与确定性规则说明。"""
+  from service.scheduled_task.report.narrate import _BRIEFS
+  brief = _BRIEFS['breakdown_topics']
+  for kw in ('故障归因与处置汇总分析', '专业（4 类）/ 设备类型', '原因热力图',
+             '处置结果热力图', '设备类型 Top10', '设备类型×级别', '园区设备类型构成',
+             '整体总结', '风险建议', '依据', '不要编造机构名',
+             '归类结果为平台按规则生成',
+             '多原因与次因', '本章 5.3'):
+    assert kw in brief, (kw, brief[:200])
+
+
+def _breakdown_topics_stats(prev: bool = True) -> dict:
+  g = {'name': '供配电', 'count': 60, 'share': 60.0,
+       'prev_count': 50 if prev else None, 'delta_count': 10 if prev else None,
+       'delta_pp': 12.5 if prev else None,
+       'levels': {'2级': 40}, 'parks': [['A园区', 30]],
+       'dcs': [['A1分部', 20]], 'top_types': [['冷水机组', 30]]}
+  t = {'name': '冷水机组', 'group': '制冷', 'count': 30, 'share': 30.0,
+       'prev_count': 25 if prev else None, 'delta_count': 5 if prev else None,
+       'delta_pp': 3.5 if prev else None, 'levels': {'2级': 20, '3级': 10},
+       'top_names': [['冷水机组高温报警', 12]]}
+  return {'total': 100, 'prev_total': 80 if prev else 0, 'classified': 95,
+          'other_n': 0, 'unclassified': 1, 'cov_pct': 95.0,
+          'groups': [g], 'types': [t],
+          'unclassified_top_names': [['（空设备类型）', 1]], 'other_top_names': []}
+
+
+def _breakdown_topics_details(available: bool = True) -> dict:
+  if not available:
+    return {'available': False, 'n_details': 0, 'failed_n': 2}
+  return {
+    'available': True, 'n_details': 90, 'failed_n': 2,
+    'rose': {
+      'n': 90, 'rows': ['冷水机组'],
+      'cause': {'cols': ['环境因素', '设备本体故障'], 'matrix': [[45, 15]]},
+      'result': {'cols': ['更换备件', '维修修复'], 'matrix': [[50, 10]]},
+    },
+    'topic_text': [{
+      'name': '冷水机组', 'group': '制冷', 'n': 30, 'total_count': 35,
+      'causes': [{'name': '环境因素', 'count': 25, 'share': 83.3}],
+      'results': [{'name': '更换备件', 'count': 20, 'share': 66.7}],
+      'causes_rest': 2, 'results_rest': 1,
+      'cause_unclassified': 3, 'cause_unclassified_pct': 10.0,
+      'result_unclassified': 4, 'result_unclassified_pct': 13.3,
+      'high_level': {'n': 2, 'pct': 6.7},
+      'parks': [{'name': '廊坊园区', 'count': 18, 'share': 60.0}],
+      'advice': ['主因「环境因素」占 83.3%，建议核查制冷机组运行状态'],
+      'case': {'编号': 'T-1', '故障名称': '冷水机组高温报警', '级别': '2级',
+               '园区': '廊坊园区', '原因摘要': '冷却水温过高', '结果摘要': '已修复'},
+    }],
+    'parks': [{
+      'name': '廊坊园区', 'n': 50, 'share': 55.6,
+      'type_mix': {'items': [{'name': '冷水机组', 'count': 25, 'share': 50.0}],
+                   'rest_n': 25,
+                   'all': [{'name': '冷水机组', 'count': 25, 'share': 50.0}]},
+      'causes': [{'name': '环境因素', 'count': 30, 'share': 60.0}],
+      'results': [{'name': '更换备件', 'count': 25, 'share': 50.0}],
+      'high_level': {'n': 5, 'pct': 10.0},
+      'cause_unclassified_pct': 8.0, 'result_unclassified_pct': 0.0,
+      'top_diff': {'name': '冷水机组', 'pp': 12.5},
+      'advice': ['主导设备类型「冷水机组」占 50%，建议专项排查'],
+    }],
+    'overall': {
+      'analysis': ['主设备类型 Top3 占比 80%'],
+      'advice': ['整体重心：优先治理冷水机组'],
+      'rule_advice': ['原因未归类 6 条（占 7%），建议补充关键词规则'],
+      'cause_unclassified_samples': [{'text': '原因不明', 'count': 2}],
+      'result_unclassified_samples': [{'text': '待观察', 'count': 1}],
+    },
+    'cause': {
+      '多原因单数': 10, '多原因占比': 11.1, '平均命中类数': 1.2,
+      '次因分布': [{'name': '环境因素', 'count': 8, 'share': 8.9},
+                   {'name': '设备本体故障', 'count': 4, 'share': 4.4}],
+      '多标签样例': [{'text': '温度过高导致模块损坏', 'count': 2,
+                      'hits': ['设备本体故障', '环境因素']}],
+    },
+  }
+
+
+def test_breakdown_topics_payload_and_yearly_wording():
+  """breakdown_topics 载荷：专业/设备类型构成 + 按类型对比原因/结果 + 三块建议；年度转本年/去年。"""
+  stats = {'window': {'period': 'monthly', 'scope': '全国各园区'},
+           'breakdown_topics': _breakdown_topics_stats(prev=True)}
+  details = {'breakdown_topics': _breakdown_topics_details()}
+  p = _section_payload(stats, details, BREAKDOWN_MONTHLY_SPEC, 'breakdown_topics')
+  assert p['总量'] == 100 and p['上一期总量'] == 80 and p['覆盖率%'] == 95, p
+  assert '故障专业与设备类型构成' in p
+  comp = p['故障专业与设备类型构成']
+  assert comp['专业'][0] == {'专业': '供配电', '单量': 60, '占比%': 60.0}, comp
+  assert comp['设备类型'][0]['设备类型'] == '冷水机组', comp
+  g = p['专业汇总'][0]
+  assert g['专业'] == '供配电' and g['本期单量'] == 60 and g['本期占比%'] == 60.0, g
+  assert g['上期单量'] == 50 and g['单量变化（本期−上期）'] == 10, g
+  assert g['占比变化（百分点，本期−上期）'] == 12.5, g
+  assert g['级别分布'] == {'2级': 40} and g['主要园区'] == [['A园区', 30]], g
+  t = p['设备类型 Top10'][0]
+  assert t['设备类型'] == '冷水机组' and t['专业'] == '制冷', t
+  assert t['高频故障名称 Top3'] == [['冷水机组高温报警', 12]], t
+  ws = p['未标注设备类型']
+  assert ws == [['（空设备类型）', 1]], ws
+  lv = p['设备类型 × 故障级别（Top10）'][0]
+  assert lv['设备类型'] == '冷水机组' and lv['级别分布'] == {'2级': 20, '3级': 10}, lv
+  det = p['按设备类型处置原因与处置结果']
+  assert det['有效详情单数'] == 90 and det['取数失败单数'] == 2, det
+  c0 = det['类型对比'][0]
+  assert c0['设备类型'] == '冷水机组' and c0['详情单数'] == 30 and c0['全量单数'] == 35, c0
+  assert c0['原因 Top5'][0] == {'类别': '环境因素', '单数': 25, '占比%': 83.3}, c0
+  assert c0['结果 Top5'][0] == {'类别': '更换备件', '单数': 20, '占比%': 66.7}, c0
+  assert c0['原因未归类/未标注'] == {'单数': 3, '占比%': 10.0}, c0
+  assert c0['结果未归类/未标注'] == {'单数': 4, '占比%': 13.3}, c0
+  assert c0['典型案例']['编号'] == 'T-1', c0
+  ca = p['设备类型针对性分析'][0]
+  assert ca['设备类型'] == '冷水机组' and ca['详情单数'] == 30, ca
+  assert ca['0–1级占比'] == {'n': 2, 'pct': 6.7}, ca
+  assert ca['主要园区'][0]['name'] == '廊坊园区', ca
+  assert ca['原因未归类占比%'] == 10.0 and ca['建议'], ca
+  pa = p['园区针对性分析'][0]
+  assert pa['园区'] == '廊坊园区' and pa['详情单数'] == 50, pa
+  assert pa['主要设备类型'][0]['类别'] == '冷水机组', pa
+  assert pa['与整体差异'] == {'name': '冷水机组', 'pp': 12.5}, pa
+  assert pa['建议'], pa
+  ov = p['整体分析与维护建议']
+  assert ov['结构分析'] == ['主设备类型 Top3 占比 80%'], ov
+  assert ov['整体建议'] and ov['归类规则维护建议'], ov
+  assert ov['原因未归类样例'][0]['text'] == '原因不明', ov
+  assert ov['处置结果未归类样例'][0]['text'] == '待观察', ov
+  assert '归「其他」的高频事件名称' not in ov, ov
+  # 多原因与次因
+  sec = p['多原因与次因']
+  assert sec['多原因单数'] == 10 and sec['多原因占比%'] == 11.1, sec
+  assert sec['平均命中类数'] == 1.2, sec
+  assert sec['次因分布'][0] == {'类别': '环境因素', '单数': 8, '占比%': 8.9}, sec
+  assert sec['多标签样例'][0]['hits'] == ['设备本体故障', '环境因素'], sec
+  # 详情可用但缺多标签块 → 键降级说明（不报错）
+  det_nokey = {k: v for k, v in _breakdown_topics_details().items()
+               if k not in ('cause',)}
+  pnokey = _section_payload(stats, {'breakdown_topics': det_nokey},
+                            BREAKDOWN_MONTHLY_SPEC, 'breakdown_topics')
+  for key in ('多原因与次因',):
+    u = pnokey[key]
+    assert u['可用'] is False and '说明' in u, (key, u)
+  # 年度：键名转本年/去年
+  yp = _yearly_obj(p)
+  yg = yp['专业汇总'][0]
+  assert '本年单量' in yg and '去年单量' in yg, yg
+  assert '单量变化（本年−去年）' in yg and '占比变化（百分点，本年−去年）' in yg, yg
+  # 无上一期：不给上期/变化键（不补 0）
+  stats_np = {'window': {'period': 'yearly'},
+              'breakdown_topics': _breakdown_topics_stats(prev=False)}
+  pn = _section_payload(stats_np, details, BREAKDOWN_YEARLY_SPEC, 'breakdown_topics')
+  gn = pn['专业汇总'][0]
+  assert '上期单量' not in gn and '单量变化（本期−上期）' not in gn, gn
+  assert '占比变化（百分点，本期−上期）' not in gn, gn
+  # 详情不可用 → 4 个新键都降级说明
+  pu = _section_payload(stats, {'breakdown_topics': _breakdown_topics_details(False)},
+                        BREAKDOWN_MONTHLY_SPEC, 'breakdown_topics')
+  for key in ('按设备类型处置原因与处置结果', '设备类型针对性分析',
+              '园区针对性分析', '整体分析与维护建议',
+              '多原因与次因'):
+    u = pu[key]
+    assert u['可用'] is False and u['取数失败单数'] == 2 and '说明' in u, (key, u)
+
+
+def _recurrence_rec(available=True, with_clusters=True):
+  """年度故障「重复故障集中分析」详情载荷（供 repeat 载荷 / brief 门控测试）。"""
+  clusters = [{
+    'name': '廊坊园区｜UPS蓄电池（A101机房）', '园区': '廊坊园区', '次数': 5,
+    '首次': '2026-01-05', '末次': '2026-10-20',
+    '跨度天数': 288, '跨度月数': 9.5,
+    '主因': '设备老化/磨损', '主因一致': True,
+    '原因构成': [{'name': '设备老化/磨损', 'count': 4}],
+    '处置动作构成': [{'name': '更换备件', 'count': 3},
+                    {'name': '复位重启', 'count': 2}],
+    '更换备件': [{'name': '蓄电池组', 'count': 2}],
+    '品牌型号': ['A品牌 / X1'],
+    '涉及设备型号数': 1,
+    '涉及部门': ['A1分部'],
+    '建议优先级': '立即治理',
+    '优先级代码': 'P0',
+    '判断建议': '同根因反复（主因「设备老化/磨损」），建议列入专项治理',
+  }] if with_clusters else []
+  return {'breakdown_topics': {
+    'available': True,
+    'recurrence': {
+      'available': available, '候选簇数': 3,
+      '优先级判据': [{'name': '立即治理', '判据': '次数 ≥5，或簇内含 0–1 级故障'}],
+      '台账缺口': ['设备唯一标识 / 资产编号', '责任人 / 治理期限'],
+      '台账缺口说明': '以上字段在故障工单中无独立字段，平台不做推断；'
+                      '工单与设备台账（mgmt.query_device_info）无稳定关联键，未做关联。',
+      'clusters': clusters,
+    },
+  }}
+
+
+def _repeat_systems(stats, details, spec):
+  from service.scheduled_task.report import narrate as narrate_mod
+  calls = []
+
+  async def fake_call(system, payload, *, retries, label, max_tokens=2000):
+    calls.append((system, payload))
+    return {}
+
+  orig = narrate_mod._call
+  narrate_mod._call = fake_call
+  try:
+    asyncio.run(narrate_mod.narrate(stats, details, spec, retries=0))
+  finally:
+    narrate_mod._call = orig
+  return [s for s, p in calls
+          if '本章数据' in p and '重复问题' in (p.get('本章数据') or {})]
+
+
+def test_section_payload_repeat_recurrence_gating():
+  """年度故障 repeat 章载荷带「复发分析」；月报故障 / 年度事件 / 不可用 / 空簇不带。"""
+  rec = _recurrence_rec()
+  stats_y = {'window': {'period': 'yearly'}, 'repeat': [], 'quality': {}}
+  p = _section_payload(stats_y, rec, BREAKDOWN_YEARLY_SPEC, 'repeat')
+  rv = p['复发分析']
+  assert rv['候选簇数'] == 3, rv
+  assert rv['优先级判据'][0]['name'] == '立即治理', rv
+  assert '间隔趋势判据' not in rv, rv
+  assert rv['簇定义口径'].startswith('簇＝同一园区内同类设备'), rv
+  assert rv['台账缺口'] == ['设备唯一标识 / 资产编号', '责任人 / 治理期限'], rv
+  assert '未做关联' in rv['台账缺口说明'], rv
+  c = rv['重复故障簇'][0]
+  assert c['重复故障簇'] == '廊坊园区｜UPS蓄电池（A101机房）' and c['次数'] == 5, c
+  assert c['园区'] == '廊坊园区', c
+  assert '间隔趋势' not in c and '间隔前半中位天' not in c, c
+  assert c['主因'] == '设备老化/磨损' and c['主因一致'] is True, c
+  assert c['历史处置'] == [{'name': '更换备件', 'count': 3},
+                        {'name': '复位重启', 'count': 2}], c
+  assert c['更换备件'] == [{'name': '蓄电池组', 'count': 2}], c
+  assert c['涉及部门'] == ['A1分部'] and c['建议优先级'] == '立即治理', c
+  assert c['涉及设备型号数'] == 1 and c['优先级代码'] == 'P0', c
+  assert '同根因反复' in c['判断建议'], c
+  assert _yearly_obj(p)['复发分析'] == rv, '年度归一不改复发分析'
+  # 月报故障 / 年度事件 → 不带该键
+  stats_m = {'window': {'period': 'monthly'}, 'repeat': [], 'quality': {}}
+  assert '复发分析' not in _section_payload(
+      stats_m, rec, BREAKDOWN_MONTHLY_SPEC, 'repeat')
+  stats_ey = {'window': {'period': 'yearly'}, 'repeat': [], 'quality': {},
+              'year_repeat': {'long_term': [], 'long_term_n': 0, 'rate': 0.0,
+                              'class_n': 0}}
+  assert '复发分析' not in _section_payload(
+      stats_ey, rec, EVENT_YEARLY_SPEC, 'repeat')
+  # 不可用 / 空簇 / 缺键 → 不带该键
+  for d in (_recurrence_rec(available=False),
+            _recurrence_rec(with_clusters=False), {}, None):
+    assert '复发分析' not in _section_payload(
+        stats_y, d, BREAKDOWN_YEARLY_SPEC, 'repeat'), d
+
+
+def test_repeat_brief_recurrence_gating():
+  """年度故障 repeat 章 brief 追加「重复故障集中分析」要求；其余周期 / 不可用不带。"""
+  phrase = '本章另附「重复故障集中分析」'
+  rec = _recurrence_rec()
+  stats_y = {'window': {'period': 'yearly', 'scope': '全国各园区'},
+             'repeat': [], 'quality': {}}
+  sys_y = _repeat_systems(stats_y, rec, BREAKDOWN_YEARLY_SPEC)
+  assert len(sys_y) == 1, len(sys_y)
+  assert phrase in sys_y[0], sys_y[0][-600:]
+  for kw in ('设备群/区域口径', '分两张表', '附录是逐次发生的原始证据',
+             '立即治理', '季度专项', '年度改造', '持续观察',
+             '涉及设备型号种数', '优先级代码',
+             '不得写「N 台设备」', '不编造治理状态',
+             '不要逐簇复述全部数字', '不做推断'):
+    assert kw in sys_y[0], (kw, sys_y[0][-600:])
+  # 年度故障但复发分析不可用 / 空簇 / 缺键 → 不追加
+  for d in (_recurrence_rec(available=False),
+            _recurrence_rec(with_clusters=False), {}):
+    s = _repeat_systems(stats_y, d, BREAKDOWN_YEARLY_SPEC)
+    assert len(s) == 1 and phrase not in s[0], d
+  # 月报故障 / 年度事件 → 不追加
+  stats_m = {'window': {'period': 'monthly', 'scope': '全国各园区'},
+             'repeat': [], 'quality': {}}
+  sm = _repeat_systems(stats_m, rec, BREAKDOWN_MONTHLY_SPEC)
+  assert len(sm) == 1 and phrase not in sm[0], len(sm)
+  stats_ey = {'window': {'period': 'yearly', 'scope': '全国各园区'},
+              'repeat': [], 'quality': {},
+              'year_repeat': {'long_term': [], 'long_term_n': 0, 'rate': 0.0,
+                              'class_n': 0}}
+  se = _repeat_systems(stats_ey, rec, EVENT_YEARLY_SPEC)
+  assert len(se) == 1 and phrase not in se[0], len(se)
+
+
+def test_change_yearly_change_type_payload_has_mix_shift():
+  """年度变更「变更类型」章：带结构占比变化与年度对比口径；周报 / 月报不加这两个键。"""
+  from service.scheduled_task.report.spec import (
+    MERGED_CHANGE_SPEC, MERGED_CHANGE_YEARLY_SPEC)
+  ms = {'dims': {'变更类型': [
+    {'项目': '计划型变更', '本期': 8, '上期': 6, '本期占比': 80, '上期占比': 75,
+     '占比变化': 5.0, '增减': 2}]}, 'movers': []}
+  stats = {'window': {'period': 'yearly'}, 'total': 10, 'prev_total': 8,
+           'change_type': {'rows': [], 'emergency_rate': 10.0}, 'mix_shift': ms}
+  p = _section_payload(stats, {}, MERGED_CHANGE_YEARLY_SPEC, 'change_type')
+  assert p.get('对比口径') == '本年 vs 去年', p.keys()
+  assert p.get('结构占比变化') == ms, p
+  w = _section_payload({**stats, 'window': {'period': 'weekly'}}, {},
+                       MERGED_CHANGE_SPEC, 'change_type')
+  assert '对比口径' not in w and '结构占比变化' not in w, w.keys()
+
+
+def test_change_topics_payload_has_classification():
+  """年度变更归因章载荷：按类型构成 + 平台规则建议；无数据时带说明键不报错。"""
+  from service.scheduled_task.report.change_topics import analyze
+  from service.scheduled_task.report.spec import MERGED_CHANGE_YEARLY_SPEC
+  from service.scheduled_task.report.narrate import _BRIEFS
+  rows = [{'ticketNo': 'P1', 'projectName': 'UPS季度维护', 'modifyTypeV2': '1'}]
+  det = [{'ticketNo': 'P1',
+          'fields': {'项目名称': 'UPS季度维护', '变更原因': '按年度维护计划执行维护'}}]
+  ct = analyze(rows, det)
+  p = _section_payload({'window': {'period': 'yearly'}}, {'change_topics': ct},
+                       MERGED_CHANGE_YEARLY_SPEC, 'change_topics')
+  assert p.get('对比口径') == '本年', p.keys()
+  assert p.get('变更事项归类') and p.get('按变更类型构成'), p.keys()
+  assert '变更原因归类' not in p, p.keys()
+  assert p.get('平台规则建议'), p.keys()
+  p2 = _section_payload({'window': {'period': 'yearly'}}, {}, MERGED_CHANGE_YEARLY_SPEC,
+                        'change_topics')
+  assert p2.get('说明') == '本期无变更归因归类数据', p2
+  assert 'change_topics' in _BRIEFS and '变更类型' in _BRIEFS['change_topics']
+
+
+def test_change_risk_payloads():
+  """紧急/高风险两章载荷：子集指标、原文原因 / 场景与复核摘要；无数据降级。"""
+  from service.scheduled_task.report.change_risk import analyze
+  from service.scheduled_task.report.spec import MERGED_CHANGE_YEARLY_SPEC
+  from service.scheduled_task.report.narrate import _BRIEFS
+  rows = [{'ticketNo': 'A', 'modifyTypeV2': '3', 'ticketType': '3', 'specialty': '1',
+           'companyName': '润泽科技发展有限公司', 'projectName': '机柜加电',
+           'scheduledStartTime': '1780243200000'}]
+  cr = analyze(rows, [], {'window': {'cur': ['2026-01-01', '2026-12-31']}})
+  u = _section_payload({'window': {'period': 'yearly'}}, {'change_risk': cr},
+                       MERGED_CHANGE_YEARLY_SPEC, 'urgent_change')
+  assert u['n'] == 1 and 'reasons' in u and 'metrics' in u, u.keys()
+  h = _section_payload({'window': {'period': 'yearly'}}, {'change_risk': cr},
+                       MERGED_CHANGE_YEARLY_SPEC, 'high_risk_change')
+  assert h['n'] == 1 and 'scenes' in h and h['review']['items'], h.keys()
+  assert 'urgent_change' in _BRIEFS and 'high_risk_change' in _BRIEFS
+  e = _section_payload({'window': {'period': 'yearly'}}, {}, MERGED_CHANGE_YEARLY_SPEC,
+                       'urgent_change')
+  assert e.get('说明') == '本期无该类变更数据', e
+
+
+def test_meta_guard_not_expanded_in_chapter():
+  """「数据未在本章详细展开，无法…」属自我否定句，必须被 meta_guard 拦截（2026-12-30）。"""
+  from service.scheduled_task.report.meta_guard import violations
+  bad = '审批时长分布数据未在本章详细展开，无法对审批效率区间进行具体评价。'
+  assert violations(bad), bad
+  assert not violations('审批时长 P50 为 1.7 小时。')
+  assert not violations('本章未发现明显异常，整体运行平稳。')
+
+
+def test_change_yearly_soften_wording():
+  """年度变更解读措辞收敛（2026-12-30）：绝对化/因果化表述改核实口径，目标句标管理目标。"""
+  from service.scheduled_task.report.narrate import _soften_change_text
+  t = _soften_change_text(
+    '表明计划性得到实质性改善；反映启动环节存在普遍性滞后；计划窗口预估整体偏保守；'
+    '说明计划时长设定整体偏保守或包含非实施耗时；'
+    '紧急变更主要由客户临时需求驱动；高风险审批效率差；设备存在改了又改。'
+    '后续预期目标为将审批超时率降低至 30% 以下。')
+  assert '实质性改善' not in t and '仍需结合客户需求和故障抢修数据验证' in t, t
+  assert '普遍性滞后' not in t and '需核实计划时间口径' in t, t
+  assert '偏保守' not in t and '需进一步核实' in t, t
+  assert '临时需求驱动' not in t and '是否属于临时需求需结合工单来源确认' in t, t
+  assert '审批效率差' not in t and '需先确认高风险审批时限、分母和流转规则' in t, t
+  assert '改了又改' not in t and '疑似重复变更' in t, t
+  assert '偏保守' not in t and '需进一步核实' in t, t
+  assert '建议目标' in t and '预期建议' not in t and '作为管理目标，非已验证收益' in t, t
 
 
 def main() -> int:

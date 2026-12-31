@@ -207,7 +207,7 @@ class PueWriter:
     if miss_at is not None and time.time() - miss_at < _SPACE_MISS_TTL:
       return ''
     try:
-      rows = self._pg.find_spaces(self._cluster, idc=building, limit=2)
+      rows = self._pg.find_spaces(self._cluster, idc=building, space_type='1', limit=2)
     except Exception:                        # noqa: BLE001 —— 解析不到不阻塞写入，只是少个 tag
       # 连接与 `WideWriter` 共用：失败后必须回滚，否则事务留在 aborted 态会拖垮下一批写入
       try:

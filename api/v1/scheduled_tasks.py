@@ -21,7 +21,9 @@ from models.scheduled_task import (
   ScheduledTaskUpdate,
 )
 from service.rag.conversation.message_service import message_service
+from service.auth.user_service import user_service
 from service.scheduled_task import repository as tasks_repo
+from service.scheduled_task.report import pdf_watermark
 from service.scheduled_task.runner import run_task
 
 router = APIRouter(prefix='/scheduled-tasks', tags=['scheduled-tasks'])
@@ -140,14 +142,38 @@ async def get_preset_run_messages(run_id: str, request: Request):
 
 @router.get('/presets/runs/{run_id}/artifacts/{filename}')
 @require_permission('ai:analysis_report')
-async def download_preset_artifact(run_id: str, filename: str, request: Request):
-  """报告产物下载（通常是 PDF）。共享报告，按 run 归属校验即可，无需用户归属。"""
+async def download_preset_artifact(run_id: str, filename: str, request: Request,
+                                   download: bool = Query(False)):
+  """报告产物获取（通常是 PDF）。共享报告，按 run 归属校验即可，无需用户归属。
+
+  PDF 取回时统一叠加水印（不烘焙进文件）：所有取回（预览 / 下载）都带当前登录人的
+  「查阅人：姓名 · 手机后四位 · 日期」——查看器自带保存拿到的预览 Blob 也能溯源；
+  `download=1`（页面点「下载」）额外校验 `ai:analysis_report_download` 权限并走附件名。
+  """
+  if download:
+    from config.settings import settings
+    if not settings.PERMISSION_OPEN_MODE:
+      from core.rbac import match_permission
+      if not match_permission(
+          getattr(request.state, 'user_permissions', set()), 'ai:analysis_report_download'):
+        raise HTTPException(403, '没有权限: ai:analysis_report_download')
   run, task = await _preset_run_or_404(run_id)
   path = tasks_repo.resolve_artifact_path(run, filename)
   if path is None:
     raise HTTPException(404, '产物不存在')
-  return FileResponse(path, filename=_download_name(task, filename, path),
-                      headers={'Cache-Control': 'no-store, max-age=0'})
+  if path.suffix.lower() != '.pdf':
+    return FileResponse(path, filename=_download_name(task, filename, path),
+                        headers={'Cache-Control': 'no-store, max-age=0'})
+  user = await user_service.get_by_id(getattr(request.state, 'user_id', '')) or {}
+  identity = pdf_watermark.identity_line(
+    user.get('name', ''), user.get('phone', ''), datetime.now())
+  data = await asyncio.to_thread(pdf_watermark.watermark_pdf, path, identity=identity)
+  name = _download_name(task, filename, path)
+  disposition = 'attachment' if download else 'inline'
+  return Response(content=data, media_type='application/pdf', headers={
+    'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(name)}",
+    'Cache-Control': 'no-store, max-age=0',
+  })
 
 
 # ==================== 告警不合规检查（系统预设 · 共享只读）====================

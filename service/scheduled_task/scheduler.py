@@ -8,7 +8,7 @@
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from config.redis_conn import redis_manager
 from config.settings import settings
@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 _task: asyncio.Task | None = None
 _stop = False
+# 在飞的任务协程（轮询派发 + 自动补跑）：优雅停机时等它们跑完，别让部署直接杀掉
+_inflight: set[asyncio.Task] = set()
 
 
 class _RunGate:
@@ -99,13 +101,26 @@ def _get_gate() -> _RunGate:
   return _gate
 
 
-async def _run_with_gate(task) -> None:
+async def _run_with_gate(task, recovery_period_key: str | None = None) -> None:
   """占槽 → 跑任务 → 归还（并发上限之外的行为与直接 run_task 完全一致）。"""
   mode = await _get_gate().acquire(task.task_id)
   try:
-    await run_task(task)
+    await run_task(task, recovery_period_key=recovery_period_key)
   finally:
     await _get_gate().release(mode)
+
+
+def _track(coro) -> asyncio.Task:
+  """启动任务并登记进 `_inflight`（完成自动移除），供 shutdown 等待。"""
+  t = asyncio.create_task(coro)
+  _inflight.add(t)
+  t.add_done_callback(_inflight.discard)
+  return t
+
+
+def spawn_recovery_run(task, period_key: str) -> None:
+  """供 run_recovery.plan_for 调用：补跑同样走并发闸 + 心跳租约，并纳入停机等待。"""
+  _track(_run_with_gate(task, recovery_period_key=period_key))
 
 
 async def _poll_once() -> None:
@@ -129,7 +144,7 @@ async def _poll_once() -> None:
       if fresh.next_run_at and fresh.next_run_at > datetime.now(timezone.utc):
         continue
       await set_next_run(fresh)
-      asyncio.create_task(_run_with_gate(fresh))   # 经并发闸（限 SCHEDULED_TASK_MAX_CONCURRENCY）
+      _track(_run_with_gate(fresh))   # 经并发闸（限 SCHEDULED_TASK_MAX_CONCURRENCY）
     finally:
       await asyncio.to_thread(redis_manager.client.delete, lock_key)
 
@@ -148,6 +163,50 @@ async def _cleanup_supplier() -> None:
     logger.warning('供应商检查中断清理失败: %s', e)
 
 
+async def _cleanup_stale_runs() -> None:
+  """清扫「无心跳且超宽限」的 pending/running run：标 failed，确定性预设按原期号补跑一次。
+
+  进程被杀/崩溃时 run 不会走到 `finish_run`：先看心跳键（在 = 还有活进程在跑，跳过；
+  查询异常本轮整体跳过，fail-open），键不在且超 `SCHEDULED_TASK_STALE_GRACE_SECONDS` →
+  `fail_run_if_unfinished` 条件更新（多 worker 单赢家）。单赢家才进补跑判定
+  （`has_success_run` / 已补过一次 / Redis 锁 均在 `run_recovery.plan_for`）。
+  """
+  from service.scheduled_task import run_recovery
+  from service.scheduled_task.repository import fail_run_if_unfinished, list_unfinished_runs
+  from service.scheduled_task.run_lease import alive_key
+
+  now = datetime.now(timezone.utc)
+  grace = settings.SCHEDULED_TASK_STALE_GRACE_SECONDS
+  try:
+    runs = await list_unfinished_runs(now - timedelta(seconds=grace))
+  except Exception as e:
+    logger.warning('陈旧定时任务 run 查询失败: %s', e)
+    return
+  for run in runs:
+    try:
+      alive = await asyncio.to_thread(redis_manager.client.exists, alive_key(run.task_id))
+    except Exception as e:
+      logger.warning('运行心跳查询失败，本轮跳过陈旧 run 清扫: %s', e)
+      return
+    if alive:
+      continue
+    try:
+      interrupted = await fail_run_if_unfinished(run.run_id, error=run_recovery.INTERRUPTED_ERROR)
+    except Exception as e:
+      logger.warning('标记陈旧 run 失败出异常 run_id=%s: %s', run.run_id, e)
+      continue
+    if not interrupted:
+      continue
+    logger.warning('陈旧 run 标记失败 task_id=%s run_id=%s period=%s',
+                   run.task_id, run.run_id, getattr(run, 'period_key', ''))
+    try:
+      task = await get_task(run.task_id)
+      if task is not None:
+        await run_recovery.plan_for(task, run)
+    except Exception as e:
+      logger.warning('自动补跑判定异常 task_id=%s: %s', run.task_id, e)
+
+
 async def _loop() -> None:
   while not _stop:
     try:
@@ -155,6 +214,10 @@ async def _loop() -> None:
     except Exception as e:
       logger.warning('定时任务轮询异常: %s', e)
     await _cleanup_supplier()
+    try:
+      await _cleanup_stale_runs()
+    except Exception as e:
+      logger.warning('陈旧 run 清扫异常: %s', e)
     await asyncio.sleep(settings.SCHEDULED_TASK_POLL_INTERVAL)
 
 
@@ -169,7 +232,11 @@ async def start() -> None:
 
 
 async def shutdown() -> None:
-  """停止后台轮询（main.py lifespan 关闭时调用）"""
+  """停止后台轮询并等在飞任务跑完（main.py lifespan 关闭时调用）。
+
+  等待期内任务协程继续续心跳、不会过期；超 `SCHEDULED_TASK_SHUTDOWN_WAIT_SECONDS`
+  仍未完成的取消掉——没走到 `finish_run` 的 run 由下次启动清扫 + 自动补跑兜底。
+  """
   global _task, _stop
   _stop = True
   if _task is not None:
@@ -179,3 +246,15 @@ async def shutdown() -> None:
     except asyncio.CancelledError:
       pass
     _task = None
+  pending = set(_inflight)
+  if not pending:
+    return
+  logger.info('优雅停机：等待 %d 个在飞的定时任务（最多 %ss）',
+              len(pending), settings.SCHEDULED_TASK_SHUTDOWN_WAIT_SECONDS)
+  _done, still = await asyncio.wait(
+    pending, timeout=settings.SCHEDULED_TASK_SHUTDOWN_WAIT_SECONDS)
+  if still:
+    logger.warning('优雅停机等待超时，取消 %d 个在飞任务（下次启动清扫并补跑）', len(still))
+    for t in still:
+      t.cancel()
+    await asyncio.gather(*still, return_exceptions=True)

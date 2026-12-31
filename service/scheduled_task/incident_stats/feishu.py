@@ -306,7 +306,7 @@ def parse_ewatch(text: str) -> dict:
 
 
 def classify(text: str, chat_id: str = '') -> str:
-  """正文 → change(变更通知) | sos(速报) | first(首报/通报) | other。
+  """正文 → change(变更通知) | sos(速报) | first(首报/通报) | progress(进展) | other。
 
   **群身份优先**：日常运维群（`CHANGE_NOTICE_FEISHU_PARK_CHATS`）里只可能是
   change / other，绝不产出 sos/first —— 这些群不参与告警匹配，正文带「通报」
@@ -319,6 +319,8 @@ def classify(text: str, chat_id: str = '') -> str:
   B1-M4 / B1-M2 的通报卡片（标题命中 `rules.is_ignored_report_title`）格式有问题，
   暂不计入事件统计，一律判 `other`（含进展卡片「进展三」）；只写一句信息、无换行的
   单行裸速报 `速报：<描述>` 同样判 `other`（`rules.is_ignored_report`）。
+  「纯进展消息」（有 进展同步/进展描述、无任何事件身份字段）判 `progress`：
+  不触发 LLM 抽取/告警匹配，读侧挂到时间线上前一个事件的事件进展。
   """
   text = text or ''
   if chat_id and is_change_chat(chat_id):
@@ -327,6 +329,8 @@ def classify(text: str, chat_id: str = '') -> str:
     return 'change'
   if rules.is_ignored_report(_title(text), text):
     return 'other'
+  if rules.is_progress_only(text):
+    return 'progress'
   if '速报' in text:
     return 'sos'
   if '通报' in text or '首报' in text:

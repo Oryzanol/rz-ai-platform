@@ -26,6 +26,12 @@ from service.scheduled_task.report.causes import (
 from service.scheduled_task.report.common import (
   DEPT_TABLE_LIMIT, _human_minutes, _period_text, _volume_verdict,
 )
+from service.scheduled_task.report.breakdown_topics import (
+  BREAKDOWN_CAUSE_MEANINGS, BREAKDOWN_RESULT_MEANINGS,
+)
+from service.scheduled_task.report.event_topics import (
+  EVENT_CAUSE_MEANINGS, EVENT_RESULT_MEANINGS,
+)
 from service.scheduled_task.report.compare_guard import collect_deltas, collect_numbers
 
 try:
@@ -285,7 +291,7 @@ _ACTION_SYSTEM = (
   '③ 机制与能力（园区对标、备件与供应保障、平台或流程建设）。\n'
   '  `内容改进`（事件 / 工单内容详情类）的证据边界：**只能来自「高频问题详情」「成因归类」'
   '（注意是**按单**计数）「详情质量」「影响时长」「影响时长最长单」「重复类目」等内容证据**，'
-  '必须点名载荷里出现过的具体对象（告警名 / 事件名、设备类型 × 发生地点、成因类别、'
+  '必须点名载荷里出现过的具体对象（告警名 / 事件名、园区 + 设备类型 + 发生地点、成因类别、'
   '长尾单、重复类目名称）；**不得引用载荷里没有的对象或成因，不要从事件名猜**；'
   '载荷里若没有上述内容证据，`内容改进` 留空数组。\n'
   '  注意与各章要点衔接：改进项要针对**各章指出的需要改进的问题**给动作，不要另起炉灶；'
@@ -318,7 +324,10 @@ _YEARLY_ACTION_EXTRA = (
   '  · 两类改进项各自都要有「总体」与「细化」两个层级：每项多一个 `层级` 字段'
   '（取值只能是「总体」或「细化」）；每类 1~2 条「总体」（年度性、体系化治理：制度 / 规则 / '
   '专项 / 流程建设），其余为「细化」（落到具体对象 / 部门 / 阶段 / 成因的可执行措施）；'
-  '每条用括号附年度数据锚点。'
+  '每条用括号附年度数据锚点；\n'
+  '  · 年度报告两类改进项**各写满 6 条**（在各自证据边界内给满、按 P0 → P1 → P2 排序，'
+  '覆盖多视角：流程类含专业/设备体系、规则与数据质量、机制与能力；内容类覆盖不同对象/成因），'
+  '短句一行能放下；仍不得编造数字或机构。'
 )
 
 # 年度事件报告（仅 period == 'yearly' 且 ticket == 'event'）追加：模型润色「核心优势」+ 三层深度总评。
@@ -348,6 +357,8 @@ _YEARLY_EVENT_DEEP_EXTRA = (
 def _action_caps_text(period: str) -> str:
   """按周期把 `{ACTION_CAPS}` 替换成条数说明（流程改进 ≤N 条、内容改进 ≤M 条）。"""
   caps = _ACTION_CAPS.get(period) or _ACTION_CAPS['monthly']
+  if period == 'yearly':
+    return f'流程改进 {caps["流程"]} 条、内容改进 {caps["内容"]} 条'
   return f'流程改进 ≤{caps["流程"]} 条、内容改进 ≤{caps["内容"]} 条'
 
 
@@ -357,7 +368,12 @@ def _action_system(period: str = 'monthly', ticket: str = '') -> str:
           .replace('{ACTION_CAPS}', _action_caps_text(period))
           .replace('{ticket_meaning}', _ticket_meaning(ticket)))
   if period == 'yearly':
-    text = text.replace('4~6 句', '5~8 句') + _YEARLY_ACTION_EXTRA
+    text = text.replace(
+      '（各自可以是 0 条）** ——没有需要专项干预的项就留空数组，**不得凑数**',
+      '（在各自证据边界内给满、按 P0/P1/P2 排序；仍不得编造数字或机构）**')
+    text = text.replace('4~6 句', '5~8 句')
+    text = text.replace('可按需覆盖三类视角（不必凑满）：', '覆盖三类视角：')
+    text += _YEARLY_ACTION_EXTRA
     if ticket == 'event':
       text += _YEARLY_EVENT_DEEP_EXTRA
     text = _period_text('yearly', text)
@@ -400,6 +416,95 @@ _YEARLY_SUMMARY_EXTRA = (
   '  · 不要逐章罗列，只挑管理层最该先知道的 3~4 条；\n'
   '  · 全篇使用年度措辞（本年 / 去年 / 同比）。\n'
 )
+
+
+# 年度变更报告措辞约束（2026-12-30 用户口径）：相关性不写成因果、未验证的推断要写成「需核实」。
+_CHANGE_YEARLY_TONE_RULES = (
+  '\n【年度变更报告措辞要求】判断要有分寸，不要把相关当因果、不要下未经验证的结论：'
+  '① 变更类型结构只写「计划型占比提升、紧急占比下降，但是否由计划前置改善导致，仍需结合客户需求和故障抢修数据验证」，不写「计划性得到实质性改善」；'
+  '② 实际开始晚于计划开始只写「大量工单实际开始时间晚于计划开始时间，需核实计划时间口径、审批完成时间和实际开工记录」，不写「普遍性滞后」；'
+  '③ 计划与实际时长差异只写「差异较大，可能与计划窗口包含等待、观察、恢复等时间有关，需进一步核实」，不写「计划窗口预估偏保守」；'
+  '④ 紧急变更原因只写「文本显示紧急变更多与客户上电、下电需求相关，是否属于临时需求需结合工单来源确认」，不写「由客户临时需求驱动」；'
+  '⑤ 非例行重复变更不写「改了又改」，写「多次非例行变更，疑似重复变更，需按唯一设备和根因核查」；'
+  '⑥ 高风险审批只写「高风险变更审批超时比例较高，需先确认高风险审批时限、分母和流转规则」，不写「审批效率差」；'
+  '⑦ 后续计划里的量化指标一律写成「建议目标」，并说明作为管理目标而非已验证收益。\n'
+)
+
+_CHANGE_SOFTEN_FIXES = (
+  ('计划性得到实质性改善',
+   '计划型占比提升、紧急占比下降（是否由计划前置改善导致仍需结合客户需求和故障抢修数据验证）'),
+  ('计划性实质性改善',
+   '计划型占比提升、紧急占比下降（是否由计划前置改善导致仍需结合客户需求和故障抢修数据验证）'),
+  ('启动环节存在普遍性滞后',
+   '实际开始时间晚于计划开始时间的工单较多（需核实计划时间口径、审批完成时间和实际开工记录）'),
+  ('启动环节普遍性滞后',
+   '实际开始时间晚于计划开始时间的工单较多（需核实计划时间口径、审批完成时间和实际开工记录）'),
+  ('普遍性滞后',
+   '实际开始时间晚于计划开始时间的工单较多（需核实计划时间口径、审批完成时间和实际开工记录）'),
+  ('计划窗口预估整体偏保守',
+   '计划时长与实际时长差异较大（可能与计划窗口包含等待、观察、恢复等时间有关，需进一步核实）'),
+  ('计划窗口预估偏保守',
+   '计划时长与实际时长差异较大（可能与计划窗口包含等待、观察、恢复等时间有关，需进一步核实）'),
+  ('预估整体偏保守',
+   '计划时长与实际时长差异较大（可能与计划窗口包含等待、观察、恢复等时间有关，需进一步核实）'),
+  ('紧急变更主要由客户临时需求驱动',
+   '紧急变更多与客户上电、下电需求相关（是否属于临时需求需结合工单来源确认）'),
+  ('主要由客户临时需求驱动',
+   '多与客户上电、下电需求相关（是否属于临时需求需结合工单来源确认）'),
+  ('由客户临时需求驱动',
+   '与客户上电、下电需求相关（是否属于临时需求需结合工单来源确认）'),
+  ('客户临时需求驱动',
+   '客户上电、下电需求相关（是否属于临时需求需结合工单来源确认）'),
+  ('高风险审批效率差',
+   '高风险变更审批超时比例较高（需先确认高风险审批时限、分母和流转规则）'),
+  ('审批效率差',
+   '审批超时比例较高（需先确认审批时限、分母和流转规则）'),
+  ('改了又改', '疑似重复变更（需按唯一设备和根因核查）'),
+)
+_CHANGE_SOFTEN_REGEX = (
+  (re.compile(r'计划(?:时长|窗口)?(?:设定|估计|预估)?(?:整体)?偏保守(?:或包含非实施耗时)?'),
+   '计划时长与实际时长差异较大（可能与计划窗口包含等待、观察、恢复等时间有关，需进一步核实）'),
+  (re.compile(r'(?:直观|总体|整体)?偏保守'),
+   '与实际时长差异较大（可能与计划窗口包含等待、观察、恢复等时间有关，需进一步核实）'),
+)
+_CHANGE_SOFTEN_RE = re.compile(r'([^。！？\n]+)([。！？\n]?)')
+
+
+def _soften_change_text(text: str) -> str:
+  """年度变更报告解读文本的确定性措辞收敛：把绝对化/因果化的表述改成有分寸的核实口径；
+  含量化目标的句子标成「建议目标」并注明是管理目标而非已验证收益（只作用于模型文本）。"""
+  out = str(text or '')
+  if not out:
+    return out
+  for old, new in _CHANGE_SOFTEN_FIXES:
+    out = out.replace(old, new)
+  for pat, repl in _CHANGE_SOFTEN_REGEX:
+    out = pat.sub(repl, out)
+
+  def _fix_goal(m):
+    sent, tail = m.group(1), m.group(2)
+    if '目标' not in sent or '管理目标' in sent or '非已验证' in sent:
+      return m.group(0)
+    if not any(k in sent for k in ('降低至', '降至', '控制在', '实现', '提到', '提升至')):
+      return m.group(0)
+    if '建议目标' not in sent:
+      sent = sent.replace('预期目标', '建议目标', 1) if '预期目标' in sent \
+        else sent.replace('目标', '建议目标', 1)
+    return sent + '（作为管理目标，非已验证收益）' + tail
+
+  return _CHANGE_SOFTEN_RE.sub(_fix_goal, out)
+
+
+def _soften_tree(obj):
+  if isinstance(obj, dict):
+    return {k: _soften_tree(v) for k, v in obj.items()}
+  if isinstance(obj, list):
+    return [_soften_tree(v) for v in obj]
+  if isinstance(obj, tuple):
+    return tuple(_soften_tree(v) for v in obj)
+  if isinstance(obj, str):
+    return _soften_change_text(obj)
+  return obj
 
 
 def _summary_system(ticket: str = '', period: str = '') -> str:
@@ -486,8 +591,8 @@ _BRIEFS: dict[str, str] = {
                '「占比变化（百分点）」，不要自己相减**）。要说清最集中的专业及其典型问题，'
                '以及跨专业协同点。',
   'equipment': '专业与设备类型分布：各专业数量与占比，以及**故障最集中的设备类型**'
-               '（帕累托图：哪几类设备贡献了大部分故障；散点图：横轴＝故障单量、纵轴＝处理时长 P50，'
-               '右上象限＝"高频且高耗时"，最值得关注）。要说清 Top 设备类型指向什么'
+               '（Top10 设备类型本期 vs 上期单量对比图：看哪几类在增、哪几类在降）。'
+               '要说清 Top 设备类型指向什么'
                '（是共性短板还是常态磨损）、专业集中度说明什么；数据支持时才提维护方向。',
   'dept': '故障部门分布与处置时长：故障单量最多的部门/分部及其占比、**各部门环比增减**'
           '（发散条形：本期 − 上期，增为橙、减为绿），以及**各部门处置时长 P50/P90**'
@@ -517,19 +622,62 @@ _BRIEFS: dict[str, str] = {
             '当时的告警值与越限档位；**不得换算单位、不做四则运算**。'
             '未关联到告警时如实写「未关联到 DCIM 告警」即可，'
             '不要自行补充覆盖范围或推测原因。',
-  'event_topics': '事件分类归类与处置汇总：按「专业（7 类）/ 事件类别」两级对全量事件名称'
-                  '做归类统计，再对全量事件详情**按事件类别对比**原因分析与处理结果。'
-                  '要说清：事件专业与事件类别的构成（旭日图：内环专业、外环全部事件类别）、'
-                  '单量最多的事件类别与专业、它们集中在哪些园区/部门/级别，'
-                  '以及环比变化（**只能引用给好的「单量变化（本期−上期）」「占比变化（百分点，'
-                  '本期−上期）」，不要自己相减**）；'
-                  '**按事件类别对比**原因 Top5 与处理结果 Top5（同类事件的主因/主结果是什么、'
-                  '不同类别之间有何差异、未归类占比多少），典型案例只点名一两条、**不要逐单复述**；'
-                  '最后是平台给出的三块分析与维护建议（事件类别针对性分析 / 园区针对性分析 / '
-                  '整体分析与维护建议）：**只引用平台给的建议句与结构分析句，不要另编剧造建议**。'
-                  '每张图（旭日图、类别 Top10、类别×级别、原因对比、结果对比、园区类别构成）'
-                  '都要给图表解析，按现象→判断→关注方向组织。'
-                  '关键词归类是词面启发式规则、不做语义理解；未标注 / 未归类如实说明。',
+  'event_topics': '事件归因与处置汇总分析：按「专业（7 类）/ 事件类别」两级对全量事件名称'
+                  '做归类统计，再对全量事件详情按全部事件类别 × 原因桶 / 处置结果桶交叉统计。'
+                  '要点只写：分类构成（事件专业与事件类别的构成、单量最多的事件类别与专业、'
+                  '它们集中在哪些园区/部门/级别、环比变化——**只能引用给好的「单量变化（本期−上期）」'
+                  '「占比变化（百分点，本期−上期）」，不要自己相减**）、归类质量（未归类 / 未标注'
+                  '占比、归类覆盖率、归「其他」的高频名称）与异常信号（如高等级集中在某类别、'
+                  '某类别主因/主结果异常集中）。'
+                  '原因玫瑰图与处理结果玫瑰图按**全部事件类别 × 桶**展示（半径表示类别单量，'
+                  '不是 Top10 对比）；每张图（旭日图、原因玫瑰图、结果玫瑰图、类别 Top10、'
+                  '类别×级别、园区类别构成）都要给图表解析，按现象→判断→关注方向组织；'
+                  '本章的针对性分析里，事件类别针对性与园区针对性两节是平台规则确定性建议'
+                  '（固定文案），可直接引用；**本章要点与图说明可基于给定的事件类别数据自行作'
+                  '解读、判断与建议**（须有数据事实或本章数据支撑，数字只引用不换算，不要编造机构名）。'
+                  '\n'
+                  '**本节（本章 5.3）由你在同一 JSON 里直接输出两个额外字段**（顶层键，与「要点」'
+                  '「图说明」平级），不要复述前半章已展示的构成 / 统计数字：\n'
+                  '- "整体总结": [{{"文本": "一句完整结论", "依据": ["F12"]}}]，2~4 条 —— 跨事件类别 / '
+                  '园区 / 级别的整体归纳：共性主因、最薄弱环节、归类质量、处置结果与效率的整体特征；\n'
+                  '- "风险建议": [{{"文本": "一句完整结论", "依据": ["F12"]}}]，2~4 条 —— 明确的'
+                  '**风险判断 + 可执行建议**（结论先行，带优先级或负责方向，如「先做 X」'
+                  '「把 Y 纳入例行巡检」）。\n'
+                  '每条必须是 `{{"文本": "...", "依据": ["F12"]}}` 对象，不得输出纯字符串；`依据` 必须'
+                  '取自本章「数据事实」编号或本章数据键名，同一句可引用多个编号；数字只引用不换算、'
+                  '不编造机构名；不要出现「运维总监」这类角色字样；全篇简体中文、常用词。'
+                  '归类结果为平台按规则生成、不要展开说明归类方法；未标注 / 未归类如实说明。',
+  'breakdown_topics': '故障归因与处置汇总分析：按「专业（4 类）/ 设备类型」两级对全量故障单'
+                      '做归类统计，再对全量故障详情按设备类型 × 原因桶 / 处置结果桶交叉统计'
+                      '（热力图只展示详情单数前 N 的设备类型，其余设备类型在表格展示；'
+                      '图上按主因计数，同文本其余命中桶计为次因）。'
+                      '要点只写：分类构成（故障专业与设备类型的构成、单量最多的设备类型与专业、'
+                      '它们集中在哪些园区/部门/级别、同比变化——**只能引用给好的「单量变化（本期−上期）」'
+                      '「占比变化（百分点，本期−上期）」，不要自己相减**）、归类质量（未标注占比、'
+                      '归类覆盖率）、多原因与次因（主因取规则声明顺序首个命中、次因取同文本其余命中桶，'
+                      '一单可命中多个次因；「更换备件」属处置动作不属原因；「触发因素」「预防措施」'
+                      '工单无独立字段、不做推断）与异常信号（如高等级集中在某设备类型、'
+                      '某设备类型主因/主结果异常集中）。'
+                      '原因热力图与处置结果热力图按**详情单数前 N 的设备类型 × 桶**展示（单元格数值表示'
+                      '设备类型单量，其余详情单数较少的设备类型进下方表格；不是 Top10 单量对比）；'
+                      '每张图（旭日图、原因热力图、结果热力图、设备类型 Top10、'
+                      '设备类型×级别、园区设备类型构成）都要给图表解析，按现象→判断→关注方向组织；'
+                      '本章的针对性分析里，设备类型针对性与园区针对性两节是平台规则确定性建议'
+                      '（固定文案），可直接引用；**本章要点与图说明可基于给定的设备类型数据自行作'
+                      '解读、判断与建议**（须有数据事实或本章数据支撑，数字只引用不换算，不要编造机构名）。'
+                      '\n'
+                      '**本节（本章 5.3）由你在同一 JSON 里直接输出两个额外字段**（顶层键，与「要点」'
+                      '「图说明」平级），不要复述前半章已展示的构成 / 统计数字：\n'
+                      '- "整体总结": [{{"文本": "一句完整结论", "依据": ["F12"]}}]，2~4 条 —— 跨设备类型 / '
+                      '园区 / 级别的整体归纳：共性主因、最薄弱环节、归类质量、多原因与次因规模、'
+                      '处置结果与效率的整体特征；\n'
+                      '- "风险建议": [{{"文本": "一句完整结论", "依据": ["F12"]}}]，2~4 条 —— 明确的'
+                      '**风险判断 + 可执行建议**（结论先行，带优先级或负责方向，如「先做 X」'
+                      '「把 Y 纳入例行巡检」）。\n'
+                      '每条必须是 `{{"文本": "...", "依据": ["F12"]}}` 对象，不得输出纯字符串；`依据` 必须'
+                      '取自本章「数据事实」编号或本章数据键名，同一句可引用多个编号；数字只引用不换算、'
+                      '不编造机构名；不要出现「运维总监」这类角色字样；全篇简体中文、常用词。'
+                      '归类结果为平台按规则生成、不要展开说明归类方法；未标注 / 未归类如实说明。',
   'root_cause': '高频问题的根因分析：依据给定的详情（原因/处置原文、设备品牌型号等）。'
                 '要把根因归类（负载/设备/采集/流程/备件）并归纳共性原因；'
                 '取不到详情的如实说明数据不足。'
@@ -556,7 +704,55 @@ _BRIEFS: dict[str, str] = {
               '哪类变更最容易延期；散点只讲**实际用时相对计划窗口的长短**，'
               '**不等于延期**（延期按完成时间对比计划结束判定）；数据支持时才提排期方向。'
               '「尚未完成实施」的单是**还没执行**（实施/等待期在制），不是数据缺失或采集问题，'
-              '不得写成填报缺陷、采集失败或数据缺失。',
+              '不得写成填报缺陷、采集失败或数据缺失。'
+              '本章第 8 张图「审批时长区间分布」的数据在「审批时长」块（区间分布 + P50/P90 等），'
+              '图说明须基于该块解读审批各区间占比与超时率，不得写数据未给出。',
+  'change_topics': '变更归因与处置汇总分析：按**变更类型**（计划型 / 非计划型 / 紧急变更）对比'
+                   '「变更事项」（按变更名称归类）的构成。要说清各变更类型分别以什么事项为主，'
+                   '计划型 / 非计划型 / 紧急变更的结构差异说明什么（如紧急变更集中在上电停送电 → '
+                   '被动响应为主）；**只能引用给好的类别与占比**，其他 / 未标注如实提及；'
+                   '归类为平台分类规则、非模型判断。整体总结 2~4 条、风险建议 2~4 条，'
+                   '不复述已展示的构成数字、带依据，不得编造未给出的类别。',
+  'urgent_change': '紧急变更专项复盘：①规模与分布（单量占比、专业构成、园区分布、'
+                   '风险等级构成）；②紧急原因（按「变更事项」与「高频变更原因原文」描述——归纳必须'
+                   '基于给好的原文，不得自造分类）；③前置准备与审批（详情字段填写率与字数、'
+                   '变更方案引用标准流程占比、审批时长与超时率、驳回、提前期）；④实施与闭环'
+                   '（按时完成率、延迟、实施时长、验收、关闭与未关闭超期）。'
+                   '除「要点」「图说明」外，必须在同一 JSON 输出两个字段：'
+                   '`专项分析`（3~4 条，**每条 2~3 句**、结论导向、不堆数字，按「紧急原因 → 前置准备 → 审批 → '
+                   '实施 → 后续整改」依次展开：现象带数字 → 原因与影响判断（改善/恶化/持平）→ '
+                   '对园区/专业差异的解读，不要一句话收尾、不要只罗列数字）；'
+                   '`后续计划`（3~4 条，每条一句话写清「针对问题（带数字）+ 具体措施 + 时限建议'
+                   '（1 个月内 / 本季度 / 下一年度）+ 预期目标」，可落地、对应前面的短板）。'
+                   '只引用给好的数字与原文。',
+  'high_risk_change': '高风险变更专项复盘：①规模与构成（单量占比、专业构成、变更类型构成、'
+                      '园区分布）；②重点场景（按专业：供配电 / 制冷 / 智能化——消防、网络、'
+                      '动环等归在智能化；客户影响 = 机柜加电/下电等客户需求类变更）；'
+                      '③准备与执行（字段填写、审批与时效、闭环）；④高风险变更全量复核（8 项硬条件'
+                      '各自的通过率，逐项独立评价、不要合并算「总体通过/未通过」）。除「要点」「图说明」外，必须在'
+                      '同一 JSON 输出两个字段：`专项分析`（3~4 条，**每条 2~3 句**、结论导向、不堆数字，按'
+                      '「供电场景 → 制冷场景 → 智能化场景（消防/网络等，数据为 0 如实说明）→ '
+                      '客户影响场景 → 复核各项通过率结论（如审批未超时、按时完成、已验收等）」展开：'
+                      '现象带数字 → 原因与影响判断 → 场景差异'
+                      '解读，不要一句话收尾、不要只罗列数字）；`后续计划`（3~4 条，每条一句话写清'
+                      '「针对问题（带数字）+ 具体措施 + 时限建议 + 预期目标」，可落地）。'
+                      '归类与复核为平台按硬条件确定性判断，不得编造场景或数字。'
+                      '本章另含「中/高风险变更实施人职级匹配」统计（中/高风险变更实施人须至少含 '
+                      '1 名中级及以上人员；符合率按可判定单计）：「专项分析」中需给出评价，'
+                      '「后续计划」中给出改进措施（如明确实施人职级要求、补齐人员档案等）；'
+                      '载荷 `issues` 为不符合 / 无法判定清单，可点名其中的具体单。',
+  'device_change': '设备维度变更分析与重复变更治理：①设备类型层（按变更名称归类）的总体分布、'
+                   '高风险/紧急集中度、按时率与审批超时率；②高频变更设备类别 Top（部门 × 设备类型组合——'
+                   '**不是某一台设备/某一套系统**，工单无唯一资产编号，只能统计到这一层）；'
+                   '③同部门同类设备重复变更分析（年内 ≥3 次的组合、其中改造/配置调整/故障处置/'
+                   '安全消防类非例行重复 ≥3 次的疑似重复变更组合，需按唯一设备和根因核查）；'
+                   '④重点设备治理与更新改造建议（确定性规则）。除「要点」「图说明」外，必须在同一 '
+                   'JSON 输出两个字段：`专项分析`（3~4 条，每条 2~3 句、结论导向、不堆数字：先讲设备类型分布与风险集中，'
+                   '再讲高频设备类别与重复变更（区分正常维护与反复整改），不要称单个组合为「某系统」，'
+                   '客观评价正负两面——做得好的与短板都要写）；'
+                   '`后续计划`（3~4 条，每条一句话「针对问题（带数字）+ 具体措施 + 时限建议 + 预期目标」，'
+                   '含重点设备治理与更新改造方向）。**不得编造资产编号、设备老化/质保/成本或变更后告警/'
+                   '工单/故障关联**（平台无此字段）；只引用给好的数据。',
   'change_cause': '变更根因与风险控制分析：依据给定的代表单详情原文（变更原因/变更方案/'
                   '风险识别/风险控制措施/回退方案/执行总结）。要把变更原因归类'
                   '（容量扩容/硬件更换/版本配置/线路割接/施工窗口/风险与回退/审批协调），'
@@ -590,7 +786,7 @@ _BRIEFS: dict[str, str] = {
                     '并对取不到详情的如实说明数据不足。',
 
   # ---- 阈值工单专属 ----
-  'threshold_intent': '调整意图与方向：按固定关键词归类的意图分布、与上一期变化'
+  'threshold_intent': '调整意图与方向：调整意图分布、与上一期变化'
                       '（**只能引用给好的「单量变化」「占比变化（百分点）」**）、未识别单量，'
                       '以及**调整意图 × 园区**结构（热力图：哪种意图集中在哪个园区）。'
                       '要说清主流调整方向意味着什么（如大规模提高/降低阈值、取消阈值或关闭屏蔽），'
@@ -890,7 +1086,7 @@ def _alarm_link_view(details: dict) -> dict | None:
 
 
 def _event_topics_view(stats: dict, details: dict) -> dict:
-  """事件分类归类与处置汇总 → 喂模型的载荷（类别构成 + 按类别对比原因/结果 + 三块建议）。
+  """事件归因与处置汇总分析 → 喂模型的载荷（类别构成 + 按类别对比原因/结果 + 三块建议）。
 
   环比键名写死量纲（与 `_compare_rows` 同思路），年度经 `_yearly_obj` 自动转
   「本年 / 去年」；无上一期数据时不给上期键、不给 0。
@@ -930,9 +1126,11 @@ def _event_topics_view(stats: dict, details: dict) -> dict:
     row['高频事件名称 Top3'] = t.get('top_names')
     top_types.append(row)
   out = {
-    '分类口径': '事件名称按「专业（7 类）/ 事件类别」两级关键词首命中确定性归类'
-                '（未覆盖归「其他」，名称为空记「未标注」）；详情文本按关键词首命中单标签归类，'
-                '均为词面启发式、不做语义理解',
+    '分类口径': '事件名称按「专业（7 类）/ 事件类别」两级归类'
+                '（未覆盖归「其他」，名称为空记「未标注」）；详情文本按事件类别'
+                '对原因分析与处理结果做单标签对比',
+    '原因口径': dict(EVENT_CAUSE_MEANINGS),
+    '结果口径': dict(EVENT_RESULT_MEANINGS),
     '总量': et.get('total'), '上一期总量': et.get('prev_total'),
     '可归类单数': et.get('classified'), '归「其他」单数': et.get('other_n'),
     '未标注单数': et.get('unclassified'), '覆盖率%': et.get('cov_pct'),
@@ -962,9 +1160,9 @@ def _event_topics_view(stats: dict, details: dict) -> dict:
   topic_text = det.get('topic_text') or []
   out['按事件类别处置原因与结果'] = {
     '有效详情单数': det.get('n_details'), '取数失败单数': det.get('failed_n'),
-    '对比口径': '原因分析与处理结果按事件类别分别用关键词首命中归为单标签对比，'
-              '占比分母为该类别详情单数，「未归类」含字段为空与文本无命中关键词，'
-              '均为词面启发式、不做语义理解',
+    '对比口径': '原因分析按 10 类原因桶、处理结果按 8 类处置动作桶 +「无需处置」兜底，'
+              '按事件类别对比；占比分母为该类别详情单数；'
+              '原因分析为空并入「未归类」，处理结果为空另记「未标注」',
     '类别对比': [{
       '事件类别': t.get('name'), '专业': t.get('group'), '详情单数': t.get('n'),
       '全量单数': t.get('total_count'),
@@ -987,7 +1185,8 @@ def _event_topics_view(stats: dict, details: dict) -> dict:
   } for t in topic_text]
   out['园区针对性分析'] = [{
     '园区': p.get('name'), '详情单数': p.get('n'), '占比%': p.get('share'),
-    'Top 类别': _top_rows((p.get('type_mix') or {}).get('items')),
+    '主要类别': _top_rows((p.get('type_mix') or {}).get('all')
+                        or (p.get('type_mix') or {}).get('items')),
     '0–1级占比': p.get('high_level'),
     '原因未归类占比%': p.get('cause_unclassified_pct'),
     '结果未归类占比%': p.get('result_unclassified_pct'),
@@ -1004,6 +1203,200 @@ def _event_topics_view(stats: dict, details: dict) -> dict:
     '处理结果未归类样例': overall.get('result_unclassified_samples') or [],
   }
   return out
+
+
+def _breakdown_topics_view(stats: dict, details: dict) -> dict:
+  """故障归因与处置汇总分析 → 喂模型的载荷（设备类型构成 + 按设备类型对比原因/处置结果 + 三块建议）。
+
+  结构与 `_event_topics_view` 同构，只换故障词（设备类型 / 故障 / 处置结果 / 4 类专业）。
+  环比键名写死量纲，年度经 `_yearly_obj` 自动转「本年 / 去年」；无上一期时不写上期键。
+  """
+  def _cmp(row, name_key, src_key=None):
+    item = {name_key: row.get(src_key or name_key), '本期单量': row.get('count'),
+            '本期占比%': row.get('share')}
+    if row.get('prev_count') is not None:
+      item['上期单量'] = row.get('prev_count')
+    if row.get('delta_count') is not None:
+      item['单量变化（本期−上期）'] = row.get('delta_count')
+    if row.get('delta_pp') is not None:
+      item['占比变化（百分点，本期−上期）'] = row.get('delta_pp')
+    return item
+
+  def _top_rows(items):
+    return [{'类别': x.get('name'), '单数': x.get('count'), '占比%': x.get('share')}
+            for x in (items or [])]
+
+  bt = stats.get('breakdown_topics') or {}
+  types = [t for t in (bt.get('types') or []) if (t.get('count') or 0) > 0]
+  all_groups = bt.get('groups') or []
+  groups = []
+  for g in all_groups:
+    row = _cmp(g, '专业', 'name')
+    row['级别分布'] = g.get('levels')
+    row['主要园区'] = g.get('parks')
+    row['主要部门'] = g.get('dcs')
+    row['主要设备类型'] = g.get('top_types')
+    groups.append(row)
+  top_types = []
+  for t in types[:10]:
+    row = _cmp(t, '设备类型', 'name')
+    row['专业'] = t.get('group')
+    row['级别分布'] = t.get('levels')
+    row['高频故障名称 Top3'] = t.get('top_names')
+    top_types.append(row)
+  out = {
+    '分类口径': '设备类型按「专业（4 类）/ 设备类型」两级归类（字段为空记「未标注」）；'
+                '详情文本按设备类型对原因分析与处置结果归类对比，原因按多标签呈现'
+                '（主因为其中最核心的一项，一条故障可同时涉及多个原因）；「更换备件」属处置'
+                '动作、不属原因；工单未设「触发因素」「预防措施」字段，报告不含这两项',
+    '原因口径': dict(BREAKDOWN_CAUSE_MEANINGS),
+    '结果口径': dict(BREAKDOWN_RESULT_MEANINGS),
+    '总量': bt.get('total'), '上一期总量': bt.get('prev_total'),
+    '可归类单数': bt.get('classified'), '未标注单数': bt.get('unclassified'),
+    '覆盖率%': bt.get('cov_pct'),
+    '专业汇总': groups,
+    '设备类型 Top10': top_types,
+    '故障专业与设备类型构成': {
+      '专业': [{'专业': g.get('name'), '单量': g.get('count'),
+              '占比%': g.get('share')} for g in all_groups if (g.get('count') or 0) > 0],
+      '设备类型': [{'设备类型': t.get('name'), '专业': t.get('group'),
+                '单量': t.get('count'), '占比%': t.get('share')} for t in types],
+    },
+    '设备类型 × 故障级别（Top10）': [
+      {'设备类型': t.get('name'), '专业': t.get('group'),
+       '级别分布': t.get('levels')} for t in types[:10]],
+    '未标注设备类型': bt.get('unclassified_top_names'),
+  }
+  det = (details or {}).get('breakdown_topics') or {}
+  if not det.get('available'):
+    miss = {'可用': False, '取数失败单数': det.get('failed_n'),
+            '说明': '本期未取得故障详情，按设备类型的原因/处置结果对比与针对性分析不可用'}
+    for key in ('按设备类型处置原因与处置结果', '设备类型针对性分析',
+                '园区针对性分析', '整体分析与维护建议',
+                '多原因与次因'):
+      out[key] = dict(miss)
+    return out
+
+  cause_agg = det.get('cause') or {}
+  if cause_agg.get('多原因单数') is not None:
+    out['多原因与次因'] = {
+      '多原因单数': cause_agg.get('多原因单数'),
+      '多原因占比%': cause_agg.get('多原因占比'),
+      '平均命中类数': cause_agg.get('平均命中类数'),
+      '次因分布': _top_rows(cause_agg.get('次因分布')),
+      '多标签样例': cause_agg.get('多标签样例') or [],
+    }
+  else:
+    out['多原因与次因'] = {'可用': False,
+                       '说明': '本期未取得原因多标签聚合（详情缺失或无有效样本）'}
+
+  topic_text = det.get('topic_text') or []
+  out['按设备类型处置原因与处置结果'] = {
+    '有效详情单数': det.get('n_details'), '取数失败单数': det.get('failed_n'),
+    '对比口径': '原因分析按原因桶多标签归类（表与热力图按主因计数），'
+              '处置结果按 6 类处置动作桶 +「无需处置」兜底，按设备类型对比；'
+              '占比分母为该设备类型详情单数；原因分析为空并入「未归类」，'
+              '处置结果为空另记「未标注」',
+    '类型对比': [{
+      '设备类型': t.get('name'), '专业': t.get('group'), '详情单数': t.get('n'),
+      '全量单数': t.get('total_count'),
+      '原因 Top5': _top_rows(t.get('causes')),
+      '结果 Top5': _top_rows(t.get('results')),
+      '原因未归类/未标注': {'单数': t.get('cause_unclassified'),
+                     '占比%': t.get('cause_unclassified_pct')},
+      '结果未归类/未标注': {'单数': t.get('result_unclassified'),
+                     '占比%': t.get('result_unclassified_pct')},
+      '典型案例': t.get('case') or {},
+    } for t in topic_text],
+  }
+  out['设备类型针对性分析'] = [{
+    '设备类型': t.get('name'), '专业': t.get('group'),
+    '详情单数': t.get('n'), '全量单数': t.get('total_count'),
+    '0–1级占比': t.get('high_level'), '主要园区': t.get('parks'),
+    '原因未归类占比%': t.get('cause_unclassified_pct'),
+    '结果未归类占比%': t.get('result_unclassified_pct'),
+    '建议': t.get('advice') or [],
+  } for t in topic_text]
+  out['园区针对性分析'] = [{
+    '园区': p.get('name'), '详情单数': p.get('n'), '占比%': p.get('share'),
+    '主要设备类型': _top_rows((p.get('type_mix') or {}).get('all')
+                         or (p.get('type_mix') or {}).get('items')),
+    '0–1级占比': p.get('high_level'),
+    '原因未归类占比%': p.get('cause_unclassified_pct'),
+    '结果未归类占比%': p.get('result_unclassified_pct'),
+    '与整体差异': p.get('top_diff'),
+    '建议': p.get('advice') or [],
+  } for p in (det.get('parks') or [])[:10]]
+  overall = det.get('overall') or {}
+  out['整体分析与维护建议'] = {
+    '结构分析': overall.get('analysis') or [],
+    '整体建议': overall.get('advice') or [],
+    '归类规则维护建议': overall.get('rule_advice') or [],
+    '原因未归类样例': overall.get('cause_unclassified_samples') or [],
+    '处置结果未归类样例': overall.get('result_unclassified_samples') or [],
+  }
+  return out
+
+
+def _recurrence_view(details: dict) -> dict | None:
+  """年度故障「重复故障集中分析」→ 喂模型的载荷（簇 Top 的重复特征与建议优先级）。"""
+  rec = (((details or {}).get('breakdown_topics') or {}).get('recurrence') or {})
+  clusters = rec.get('clusters') or []
+  if not rec.get('available') or not clusters:
+    return None
+  return {
+    '簇定义口径': ('簇＝同一园区内同类设备在同一发生地点发生的故障（园区 × 设备类型 × 发生地点），'
+                   '为**设备群/区域口径**、非单台设备（同一簇可含多台、多型号设备），次数取重复清单口径'),
+    '候选簇数': rec.get('候选簇数', len(clusters)),
+    '优先级判据': rec.get('优先级判据') or [],
+    '台账缺口': rec.get('台账缺口') or [],
+    '台账缺口说明': rec.get('台账缺口说明') or '',
+    '重复故障簇': [{
+      '重复故障簇': c.get('name'),
+      '园区': c.get('园区'),
+      '次数': c.get('次数'),
+      '首次': c.get('首次'), '末次': c.get('末次'),
+      '跨度天数': c.get('跨度天数'), '跨度月数': c.get('跨度月数'),
+      '主因': c.get('主因'), '主因一致': c.get('主因一致'),
+      '原因构成': c.get('原因构成'),
+      '历史处置': c.get('处置动作构成'),
+      '更换备件': c.get('更换备件'),
+      '品牌型号': c.get('品牌型号'),
+      '涉及设备型号数': c.get('涉及设备型号数'),
+      '涉及部门': c.get('涉及部门'),
+      '建议优先级': c.get('建议优先级'),
+      '优先级代码': c.get('优先级代码'),
+      '判断建议': c.get('判断建议'),
+    } for c in clusters],
+  }
+
+
+def _overdue_breakdown_view(details: dict) -> dict | None:
+  """年度故障「超时集中度 + 原因归类」→ 喂模型的载荷；不可用返回 None。"""
+  bd = (((details or {}).get('overdue') or {}).get('breakdown') or {})
+  if not bd.get('available'):
+    return None
+  out: dict = {}
+  if bd.get('overdue_n'):
+    out['超时单数'] = bd['overdue_n']
+  nested_rows = (bd.get('by_park_dept') or {}).get('rows') or []
+  if nested_rows:
+    out['园区集中度'] = [{
+      '园区': r.get('park'), '超时单数': r.get('overdue_n'), '占比%': r.get('pct'),
+      '部门': [{'部门': d.get('dept'), '超时单数': d.get('overdue_n'),
+               '占比%': d.get('pct')} for d in (r.get('depts') or [])],
+    } for r in nested_rows]
+  causes = bd.get('causes') or {}
+  cause_rows = causes.get('rows') or []
+  if cause_rows:
+    out['原因归类'] = [{'超时原因': r.get('bucket'), '单数': r.get('overdue_n'),
+                     '占比%': r.get('pct'), '归类说明': r.get('note'),
+                     '代表单': r.get('samples') or []} for r in cause_rows]
+    out['可从详情文本归因单数'] = causes.get('attributed_n')
+    out['可归因占比%'] = causes.get('attributed_pct')
+  if bd.get('conclusion'):
+    out['结论'] = bd['conclusion']
+  return out or None
 
 
 def _trim_extras(stats: dict) -> dict:
@@ -1127,7 +1520,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
   **按角色分派**：角色相同则两类共用，差异只在 spec 声明里。
 
   ⚠️ **对齐型结构一律不直接喂**（`日趋势`/`园区×专业`/`机房×级别矩阵`/`处理时长区间分布`/
-  `设备类型.cum_pct`）：它们要靠位置对齐才读得懂，实测被模型读成"惠州A3分部 4 级密集"（实为 0）。
+  `级别×时长矩阵`）：它们要靠位置对齐才读得懂，实测被模型读成"惠州A3分部 4 级密集"（实为 0）。
   这些改由 `facts.build_facts()` 摊平成带编号的自述句（`数据事实`）；**具名结构原样保留**。
   """
   extras = stats.get('extras') or {}
@@ -1178,6 +1571,18 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
            '说明': '各园区设备规模/机房数量不同，绝对单量不可横向比高低',
            '可比维度': '占比结构、级别构成、各自环比变化',
            '禁止': '不得因单量低推断漏报/监测粒度粗/上报偏保守'}}
+    if (getattr(spec, 'ticket', '') == 'breakdown'
+            and ((stats.get('window') or {}).get('period') == 'yearly'
+                 or getattr(spec, 'period', '') == 'yearly')):
+      # 年度故障：级别分布并入本章（环形图），下发同源的级别结构与按级别时长
+      if stats.get('level'):
+        d['级别分布'] = stats['level']
+      lv_dur = {lv: {'单数': row.get('单数'),
+                     'P50': _human_minutes(row.get('P50分钟')),
+                     'P90': _human_minutes(row.get('P90分钟'))}
+                for lv, row in (accept.get('by_level_stat') or {}).items()}
+      if lv_dur:
+        d['按级别时长'] = lv_dur
     if getattr(spec, 'park_specialty_table', False):
       # 专业分布已并入本章（事件单）：总量表就是上面「园区 × 专业」堆叠图的列合计，
       # 同一批数据只说一遍，不给模型两套可相减的口径。
@@ -1205,8 +1610,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
     eq = stats.get('equipment') or {}
     d = {'总量': stats.get('total'), '上一期总量': stats.get('prev_total'),
          '专业分布': _compare_rows(stats.get('specialty')),
-         '设备类型': {'rows': eq.get('rows') or [], 'classes': eq.get('classes') or 0,
-                      '频次与时长': eq.get('scatter') or []}}
+         '设备类型': _compare_rows(eq.get('rows') or [], 'name')}
   elif role == 'dept':
     dept = stats.get('dept') or {}
     d = {'总量': stats.get('total'), '上一期总量': stats.get('prev_total'),
@@ -1234,6 +1638,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
            '超时率%': accept.get('timeout_rate'), '超时单数': accept.get('timeout_n'),
            '超时基数': accept.get('timeout_base'),
            '超6小时率%': accept.get('over_6h_rate'),
+           '超6小时率分母': accept.get('valid'),
            '超6小时单数': accept.get('over_6h_n')},
          '按级别的时长分位': lv_stat,
          '各园区时长': _minute_rows_readable(
@@ -1261,12 +1666,16 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
           for r in od['severe']]
       info = (details or {}).get('overdue') or {}
       handlers = (info.get('handlers') or {}) if info else {}
-      if handlers.get('rows'):
-        d['经常超时接单人（超时 ≥ 2 单）'] = [
+      if handlers.get('annotated') and handlers.get('rows'):
+        _min_n = handlers.get('min_n') or 10
+        d[f'经常超时接单人（超时 ≥ {_min_n} 单）'] = [
           {'接单人': r.get('handler'), '超时单数': r.get('overdue_n'),
-           **({'承办总数': r.get('total'), '超时率%': r.get('rate')}
-              if handlers.get('annotated') else {})}
+           '承办总数': r.get('total'), '超时率%': r.get('rate')}
           for r in handlers['rows']]
+      if handlers.get('non_person'):
+        d['值守单元（非个人，不计入接单人）'] = [
+          {'值守单元': r.get('unit'), '超时单数': r.get('overdue_n')}
+          for r in handlers['non_person']]
       summ = info.get('summary')
       if isinstance(summ, dict):
         rows = summ.get('rows') or []
@@ -1281,6 +1690,19 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
           for r in rows]
       if summary:
         d['超时工单进展归纳'] = summary
+      if (getattr(spec, 'ticket', '') == 'breakdown'
+              and (getattr(spec, 'period', '') == 'yearly'
+                   or (stats.get('window') or {}).get('period') == 'yearly')):
+        bdv = _overdue_breakdown_view(details)
+        if bdv:
+          d['超时集中度'] = bdv.get('园区集中度') or []
+          if bdv.get('原因归类'):
+            d['超时原因归类'] = {
+              '原因桶': bdv['原因归类'],
+              '可从详情文本归因单数': bdv.get('可从详情文本归因单数'),
+              '可归因占比%': bdv.get('可归因占比%')}
+          if bdv.get('结论'):
+            d['超时结论'] = bdv['结论']
     dept = stats.get('dept') or {}
     dur_rows = _dept_duration_rows(dept.get('rows'), dept.get('min_n', 3))
     if dur_rows:
@@ -1299,17 +1721,24 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
     year_repeat = stats.get('year_repeat')
     if year_repeat:                  # 年度报告：跨月长期反复（月报/周报无该键）
       d['长期反复'] = year_repeat
+    if (spec.ticket == 'breakdown'
+            and (stats.get('window') or {}).get('period') == 'yearly'):
+      rec_view = _recurrence_view(details)   # 年度故障：重复故障集中分析
+      if rec_view:
+        d['复发分析'] = rec_view
     alarm_block = _alarm_link_view(details)
     if alarm_block:
       d['关联告警'] = alarm_block
   elif role == 'event_topics':
     d = _event_topics_view(stats, details)
+  elif role == 'breakdown_topics':
+    d = _breakdown_topics_view(stats, details)
   elif role == 'root_cause':
     d = {'高频问题详情': _trim_details_for(stats, details, spec, weekly)}
     # 事件周报的「整体归纳」素材（月报不取全量详情 → 这些块自然为空、不出现）
     causes = _cause_keywords(details)
     if causes.get('可归类'):
-      d['成因归类（按单，首命中；仅统计所附详情原文）'] = causes
+      d['成因归类（按单；仅统计所附详情原文）'] = causes
     quality = _quality_view(details)
     if quality:
       d['详情质量（确定性规则）'] = quality
@@ -1327,7 +1756,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
         ('影响时长档位', hl.get('duration_bands')),
         ('专业', hl.get('specialty')),
         ('园区', hl.get('parks')),
-        ('成因归类（按单，首命中）', hl.get('causes')),
+        ('成因归类（按单）', hl.get('causes')),
       ) if v}
       if hl_stats:
         d['重点单（0–1 级）统计'] = {
@@ -1344,6 +1773,49 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
          '紧急单数': ct.get('emergency_n'), '紧急占比': ct.get('emergency_rate'),
          '类型×等级': ct.get('by_level'), '各园区紧急占比': ct.get('by_park'),
          '各园区级别构成': extras.get('各园区级别构成')}
+    if (stats.get('window') or {}).get('period') == 'yearly' and stats.get('mix_shift'):
+      d['对比口径'] = '本年 vs 去年'
+      d['结构占比变化'] = stats.get('mix_shift') or {}
+  elif role == 'change_topics':
+    ct = (details or {}).get('change_topics') or {}
+    if not ct.get('available'):
+      d = {'说明': '本期无变更归因归类数据'}
+    else:
+      d = {
+        '变更事项归类': ct.get('item') or {},
+        '按变更类型构成': ct.get('types') or [],
+        '平台规则建议': ct.get('advice') or [],
+        '对比口径': '本年',
+      }
+  elif role == 'device_change':
+    dd = (details or {}).get('change_device') or {}
+    if not dd.get('available'):
+      d = {'说明': '本期无设备维度变更数据'}
+    else:
+      d = {'设备类型分布': dd.get('types') or [],
+           '高频变更设备类别Top': dd.get('systems') or [],
+           '重复变更分析': dd.get('repeat') or {},
+           '平台规则建议': dd.get('advice') or []}
+  elif role in ('urgent_change', 'high_risk_change'):
+    cr = (details or {}).get('change_risk') or {}
+    blk = (cr.get('urgent') if role == 'urgent_change' else cr.get('high') or {})
+    blk = blk or {}
+    if not blk.get('available'):
+      d = {'说明': '本期无该类变更数据'}
+    else:
+      keys = ('n', 'pct', 'specialty', 'parks', 'types', 'levels', 'month_labels',
+              'months', 'items', 'top_names', 'metrics', 'text')
+      d = {k: blk.get(k) for k in keys if blk.get(k) is not None}
+      if role == 'urgent_change':
+        d['reasons'] = blk.get('reasons') or []
+        d['reason_filled_n'] = blk.get('reason_filled_n', 0)
+      else:
+        d['scenes'] = blk.get('scenes') or []
+        rv = blk.get('review') or {}
+        d['review'] = {'items': rv.get('items') or []}
+        pers = cr.get('personnel') or {}
+        if pers.get('available'):
+          d['实施人职级匹配'] = pers
   elif role == 'flow':
     fl = stats.get('flow') or {}
     op = fl.get('open') or {}
@@ -1369,6 +1841,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
     pts = sc.get('scatter') or []
     shorter = sum(1 for pt in pts if pt[1] <= pt[0])   # 点含等级第三元素，按位置取 p/a
     sd = sc.get('start_delay') or {}
+    appr = (stats.get('flow') or {}).get('approve') or {}
     d = {'计划时长': sc.get('planned'), '实际时长': sc.get('actual'),
          '开始延迟': {'延迟单数': sd.get('late_n'), '延迟率%': sd.get('late_rate'),
                       '延迟中位': _human_minutes(sd.get('p50')),
@@ -1386,6 +1859,8 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
            '实施时间非法（实施结束早于开始，已剔除）': sc.get('invalid_exec_n'),
            '尚未完成实施（无实施起止时间，不计入时效）': sc.get('missing_exec_n'),
          }}
+    if appr.get('available'):
+      d['审批时长'] = {**_duration_view(appr), '区间分布': appr.get('hist')}
     if pts:
       d['计划与实际实施时长（散点图）'] = {
         '可对比单数': len(pts),
@@ -1395,7 +1870,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
                     '长于计划窗口不等于延期，按时与否见「完成偏差分档」。'}
   elif role == 'change_cause':
     d = {'变更单详情': _trim_details(details, weekly),
-         '成因归类（按单，首命中；仅统计所附详情原文）':
+         '成因归类（按单；仅统计所附详情原文）':
            _cause_keywords(details, _CHANGE_CAUSE_KEYWORDS),
          '详情质量（确定性规则）': _quality_view(details)}
   # ---- 问题工单专属 ----
@@ -1420,7 +1895,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
     d = {'录入及时性': stats.get('entry_lag')}
   elif role == 'question_cause':
     d = {'问题单详情': _trim_details(details, weekly),
-         '成因归类（按单，首命中；仅统计所附详情原文）':
+         '成因归类（按单；仅统计所附详情原文）':
            _cause_keywords(details, _QUESTION_CAUSE_KEYWORDS),
          '详情质量（确定性规则）': _quality_view(details)}
   # ---- 阈值工单专属 ----
@@ -1456,7 +1931,7 @@ def _section_payload(stats: dict, details: dict, spec, role: str) -> dict:
          '审批中单数': fl.get('pending_approval_n')}
   elif role == 'threshold_cause':
     d = {'阈值单详情': _trim_details(details, weekly),
-         '成因归类（按单，首命中；仅统计所附详情原文）':
+         '成因归类（按单；仅统计所附详情原文）':
            _cause_keywords(details, _THRESHOLD_CAUSE_KEYWORDS),
          '详情质量（确定性规则）': _quality_view(details)}
   # ---- 周期专属视角（月报/年度）----
@@ -1825,6 +2300,40 @@ def _gate_content_items(act_val: dict, has_evidence: bool) -> dict:
   return act_val
 
 
+def _guard_sentence(text: str, *, trend_index: dict | None = None,
+                    allowed_numbers: set | None = None, deltas: set | None = None,
+                    allow_data_suspicion: bool = True,
+                    allowed_orgs: set | None = None,
+                    yearly: bool = False) -> str | None:
+  """单句过四道**数值闸** + 机构名审计（只记日志），返回归一后的文本；被拦返回 `None`。
+
+  从 `_validate_section._keep` 抽出的模块级共用件：行为与日志文案逐字一致。
+  """
+  bad = trend_guard.violations(text, trend_index)
+  if bad:
+    logger.warning('报告解读：丢弃与趋势数据矛盾的句子（%s）：%s',
+                   '；'.join(bad), text[:80])
+    return None
+  claims = compare_guard.violations(text, allowed_numbers, deltas) if allowed_numbers else []
+  if claims:
+    logger.warning('报告解读：丢弃跨期比较数字无出处的句子（越界数字 %s）：%s',
+                   '；'.join(','.join(n for n in extra) for _, extra in claims), text[:80])
+    return None
+  guesses = speculation_guard.violations(text, allow_data_suspicion)
+  if guesses:
+    logger.warning('报告解读：丢弃无依据的数据可靠性猜测：%s', text[:80])
+    return None
+  if meta_guard.violations(text):
+    logger.warning('报告解读：丢弃「数据不可得→无法判断」的自我否定句：%s', text[:80])
+    return None
+  if allowed_orgs is not None:
+    invented = name_guard.violations(text, allowed_orgs)
+    if invented:
+      logger.warning('报告解读：点名了载荷外机构名（仅记录，不丢句）（%s）：%s',
+                     '、'.join(invented), text[:80])
+  return _normalize_terms(text, yearly=yearly)
+
+
 def _validate_section(data: dict, chart_keys: list[str], allowed: set,
                       require_evidence: bool = True,
                       trend_index: dict | None = None,
@@ -1832,7 +2341,9 @@ def _validate_section(data: dict, chart_keys: list[str], allowed: set,
                       deltas: set | None = None,
                       allow_data_suspicion: bool = True,
                       allowed_orgs: set | None = None,
-                      yearly: bool = False) -> tuple[dict, int]:
+                      yearly: bool = False,
+                      extra_fields: tuple = (),
+                      extra_cap: int = 4) -> tuple[dict, int]:
   """单章输出规范化 + 四道**数值类**闸；返回 `(结果, 丢弃条数)`。
 
   契约：要点与图说明的每一条都是 `{"文本": "…", "依据": ["F3"]}`，`依据` 只能取自
@@ -1869,46 +2380,15 @@ def _validate_section(data: dict, chart_keys: list[str], allowed: set,
       if require_evidence and (not ev or any(e not in allowed for e in ev)):
         logger.warning('报告解读：无依据/依据不存在的句子（仅记录，不丢句）（依据=%s）：%s',
                        '、'.join(ev) or '无', text[:80])
-      # 趋势章：日期→数值的**可证明为假**的比较整条丢弃（依据编号查不出数值关系真假）
-      bad = trend_guard.violations(text, trend_index)
-      if bad:
-        logger.warning('报告解读：丢弃与趋势数据矛盾的句子（%s）：%s',
-                       '；'.join(bad), text[:80])
+      # 四道数值闸 + 机构名审计（只记日志）统一走 `_guard_sentence`
+      kept = _guard_sentence(text, trend_index=trend_index,
+                             allowed_numbers=allowed_numbers, deltas=deltas,
+                             allow_data_suspicion=allow_data_suspicion,
+                             allowed_orgs=allowed_orgs, yearly=yearly)
+      if kept is None:
         dropped += 1
         continue
-      # 跨期比较句：数字必须在本章数据里出现过；「增加/减少 N」里的 N 还必须是**真变化量**
-      # （模型把「本期占比 40%」减「上期计数 27」写成「较上期 +13%」，依据编号照样存在，
-      # 只能按数字出处拦；光看"出现过"也拦不住「占比 40%，较上期增加 40%」——40 出现过
-      # 但根本不是变化量）
-      claims = compare_guard.violations(text, allowed_numbers, deltas) if allowed_numbers else []
-      if claims:
-        logger.warning('报告解读：丢弃跨期比较数字无出处的句子（越界数字 %s）：%s',
-                       '；'.join(','.join(n for n in extra) for _, extra in claims), text[:80])
-        dropped += 1
-        continue
-      # 把「单量下降」推测成「漏报/采集失效」：报告没有缺失证据时整句丢弃
-      # （两道数字闸都拦不住——这类猜测一个数字都没有）
-      guesses = speculation_guard.violations(text, allow_data_suspicion)
-      if guesses:
-        logger.warning('报告解读：丢弃无依据的数据可靠性猜测：%s', text[:80])
-        dropped += 1
-        continue
-      # 「本章缺少…所以无法判断」：报告不提供的项统一在末章列出（用户明确不要这类元抱怨）
-      if meta_guard.violations(text):
-        logger.warning('报告解读：丢弃「数据不可得→无法判断」的自我否定句：%s', text[:80])
-        dropped += 1
-        continue
-      # 点名的机构若不在本章载荷里，**只记日志、不丢句**。2026-10-30 复核发现这道闸的
-      # 起因事件本身就是误杀（`B1M4分部`/`技术保障部` 都是数据里的真实部门，只是没进
-      # 前 12 行表），而它在本轮 24 份报告里删掉了 55 句真部门论述 —— 见
-      # docs/problems/report/report-invented-org-names.md「十」。
-      if allowed_orgs is not None:
-        invented = name_guard.violations(text, allowed_orgs)
-        if invented:
-          logger.warning('报告解读：点名了载荷外机构名（仅记录，不丢句）（%s）：%s',
-                         '、'.join(invented), text[:80])
-      # 术语归一必须在 `digest` 之前（摘要/行动计划吃各章要点原文，一处英文被复述三次）
-      out.append(_normalize_terms(text, yearly=yearly))
+      out.append(kept)
     return out
 
   points = _keep(data.get('要点'))[:6]
@@ -1919,7 +2399,14 @@ def _validate_section(data: dict, chart_keys: list[str], allowed: set,
       items = _keep(raw.get(key))[:3]
       if items:
         notes[key] = items
-  return {'要点': points, '图说明': notes}, dropped
+  result = {'要点': points, '图说明': notes}
+  # 章节专属的额外输出字段（如事件归因章的「整体总结」「风险建议」）：同样逐条过守卫，
+  # 仅非空才写入（未传 extra_fields 时输出与旧版逐字一致）
+  for f in extra_fields:
+    items = _keep(data.get(f))[:extra_cap]
+    if items:
+      result[f] = items
+  return result, dropped
 
 
 async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict:
@@ -1971,6 +2458,10 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
     if role == 'park':
       # 堆叠图的维度按 spec 声明写清（事件＝专业、故障/变更＝级别），否则模型会把一种图
       # 套成另一种来讲（基础 brief 刻意不带维度名，见 `_BRIEFS['park']` 的注释）。
+      if yearly and getattr(spec, 'ticket', '') == 'breakdown':
+        brief += ('\n本章含「故障级别分布」环形图（图例带单量与占比）与「级别 × 故障处理时长」表：'
+                  '先讲级别结构（高等级单是否处置更慢、是否集中），再讲园区分布及其级别构成，'
+                  '两者是一体两面；不要写成两个独立话题。')
       if any(c.key == 'park_level' for c in spec.charts):
         brief += (f'\n本章另有「各园区{spec.level_label}结构」堆叠条：每个园区一条横条、'
                   '按级别堆叠，横向看结构差异；哪个园区高等级占比明显更高要点名。')
@@ -1983,6 +2474,11 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
         brief += ('\n仅有单个园区时，本章改用**部门维度**（各部门单量对比图 + 部门效率对比表）：'
                   '说明单量最大的部门、部门间单量结构与审批/实施 P50 的差异，'
                   '**不要写成园区之间的比较**；P50 样本少于 3 单的部门不下结论。')
+    if (role == 'duration' and yearly and getattr(spec, 'ticket', '') == 'breakdown'
+            and (((details or {}).get('overdue') or {}).get('breakdown') or {}).get('available')):
+      brief += ('\n本章另有「超时集中度」（园区下含各部门的层级表）与「超时原因归类」表（个人现场处置 / '
+                '等待外部支持 / 未及时关单）：说明超时是个人处置还是等待外部支持'
+                '（配件/厂家/审批）导致、集中在哪些园区及其下哪些部门，不要只罗列数字。')
     if role == 'flow' and (stats.get('flow') or {}).get('durations'):
       brief += ('\n本章另附「各环节耗时」表（审批/实施/验收/全流程）与「分等级时效」**图**：'
                 '各环节口径不同、**不可相加**，全流程不含关闭期（平台没有关闭时间戳）；'
@@ -2001,10 +2497,42 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
       brief += ('\n本章是**年度报告**：本章数据一律按年度口径给出 ——「本年」为统计年、'
                 '「去年」为同比基准年，跨期比较一律写「同比去年」，全篇使用年度措辞'
                 '（本年 / 去年 / 同比）。')
+    if role in ('urgent_change', 'high_risk_change', 'device_change'):
+      brief += ('\n【本章深度复盘要求】本章是专项复盘章：「要点」只是全章摘要（可一句话一条）；'
+                '深度分析写在 `专项分析` 字段、后续计划写在 `后续计划` 字段（见本章要求），'
+                '每条均须带「依据」（F 编号或本章数据键名）。'
+                '**评价要客观、正负双向**：做得好的方面（如字段填写完整、回退方案完整、按时完成率'
+                '较高、计划型占比高等）与短板（如审批超时、未关闭超期、复核未通过等）都要写到，'
+                '不夸大也不回避；没有负面证据时如实写正常/持平，不要硬凑问题。')
+    if yearly and role == 'change_type' and stats.get('mix_shift'):
+      brief += ('\n本章另附「结构占比变化」各维度表（变更类型 / 变更等级 / 园区 / 专业，'
+                '本年 vs 去年）与等级构成对比图：说清哪些类目份额上升、哪些下降及百分点变化，'
+                '区分「占比上升」与「单量也增加了」；**只引用给好的占比变化与单量变化**，'
+                '没有去年数据的类目不给差值、不推测；方向统一用「同比」。')
     if yearly and role == 'repeat' and stats.get('year_repeat'):
-      brief += ('\n本章另附「长期反复」表（跨月出现且全年 ≥3 次的重复类目：名称/次数/'
-                '涉及月数/园区数/首次与末次）与集中度（Top10 占比、长尾类数）：'
-                '说清哪些问题长期反复、是集中在少数类还是长尾分散。')
+      if spec.ticket == 'breakdown':
+        brief += ('\n本章的「长期反复」只给类别计数与集中度（Top10 占比、长尾类数），不列逐类明细：'
+                  '说清哪些问题长期反复、是集中在少数类还是长尾分散，逐类的次数与时段见'
+                  '「重复故障集中分析」。')
+      else:
+        brief += ('\n本章另附「长期反复」表（跨月出现且全年 ≥3 次的重复类目：名称/次数/'
+                  '涉及月数/园区数/首次与末次）与集中度（Top10 占比、长尾类数）：'
+                  '说清哪些问题长期反复、是集中在少数类还是长尾分散。')
+    _rec = ((details or {}).get('breakdown_topics') or {}).get('recurrence') or {}
+    if (yearly and role == 'repeat' and spec.ticket == 'breakdown'
+            and _rec.get('available') and _rec.get('clusters')):
+      brief += ('\n本章另附「重复故障集中分析」（簇＝同一园区内同类设备在同一发生地点发生的故障，'
+                '为**设备群/区域口径**、非单台设备，同一簇可含多台多型号设备）：'
+                '分两张表 —— 管理概览（优先级 / 问题簇 / 涉及设备（型号种数）/ 次数 / '
+                '首次～末次（跨度）/ 责任部门）与归因与建议（主要根因 / 历史处置 / 建议动作），'
+                '附录是逐次发生的原始证据；按「建议优先级」四档（P0 立即治理 / P1 季度专项 / '
+                'P2 年度改造 / P3 持续观察，判据见载荷，可写「P0 立即治理」这类优先级代码）'
+                '点名值得投入资源根治的重复故障簇，结合次数、涉及设备型号种数、'
+                '原因构成、历史处置与更换备件说明；**不要逐簇复述全部数字**；'
+                '工单无设备资产编号 / 设备名称 / 故障部件 / 治理状态字段 —— '
+                '不得写「N 台设备」（只按型号种数说涉及设备），不编造治理状态；'
+                '工单台账缺口（无资产编号 / 责任人 / 期限 / 验收标准 / 治理状态）如实说明'
+                '不做推断，不要编造责任人、期限或验收标准。')
     if (role == 'root_cause' and spec.ticket == 'event'
             and ((details or {}).get('high_level') or {}).get('available')
             and (yearly or (stats.get('window') or {}).get('period') == 'monthly')):
@@ -2039,7 +2567,18 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
         brief=brief, ticket_meaning=_ticket_meaning(getattr(spec, 'ticket', '')))
     if yearly:
       sec_system = _period_text('yearly', sec_system)
+    if yearly and getattr(spec, 'ticket', '') == 'change':
+      sec_system += _CHANGE_YEARLY_TONE_RULES
     got = await _call(sec_system, sec_payload, retries=retries, label=f'第 {no} 章')
+    extra_map = {
+      'event_topics': ('整体总结', '风险建议'),
+      'breakdown_topics': ('整体总结', '风险建议'),
+      'change_topics': ('整体总结', '风险建议'),
+      'urgent_change': ('专项分析', '后续计划'),
+      'high_risk_change': ('专项分析', '后续计划'),
+      'device_change': ('专项分析', '后续计划'),
+    }
+    extra_fields = extra_map.get(role, ())
     sec, dropped = _validate_section(
       got, [c.key for c in charts], allowed,
       require_evidence=bool(facts),
@@ -2048,16 +2587,20 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
       deltas=_delta_numbers(sec_payload),
       allow_data_suspicion=allow_suspicion,
       allowed_orgs=name_guard.allowed_from_payload(sec_payload),
-      yearly=yearly)
+      yearly=yearly,
+      extra_fields=extra_fields,
+      extra_cap=6 if role in ('urgent_change', 'high_risk_change', 'device_change') else 4)
     dropped_total += dropped
     if dropped:
       logger.info('第 %d 章（%s）：丢弃 %d 条（趋势矛盾/比较数字越界/可靠性猜测/自我否定）',
                   no, role, dropped)
-    if sec['要点'] or sec['图说明']:
-      _audit_numbers(' '.join(sec['要点'])
-                     + ' '.join(' '.join(v) for v in sec['图说明'].values()), sec_payload)
-      _audit_latin(' '.join(sec['要点'])
-                   + ' '.join(' '.join(v) for v in sec['图说明'].values()))
+    has_extra = any(sec.get(f) for f in extra_fields)
+    if sec['要点'] or sec['图说明'] or has_extra:
+      all_text = (' '.join(sec['要点'])
+                  + ' '.join(' '.join(v) for v in sec['图说明'].values())
+                  + ' '.join(' '.join(sec.get(f) or []) for f in extra_fields))
+      _audit_numbers(all_text, sec_payload)
+      _audit_latin(all_text)
       _audit_template(' '.join(sec['要点']), label=f'第 {no} 章')
       out['章节'][str(no)] = sec
 
@@ -2074,7 +2617,7 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
     act_payload['报告类型'] = spec.title
     act_payload['本报告关注维度'] = focus
   if causes:
-    act_payload['成因归类（按单，首命中；仅统计所附详情的原文）'] = causes
+    act_payload['成因归类（按单；仅统计所附详情原文）'] = causes
   quality = _quality_view(details)
   if quality:                       # 让"依据填报规范"这类建议能落到具体单数上
     act_payload['详情质量（确定性规则）'] = quality
@@ -2108,7 +2651,10 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
     act_payload = _yearly_obj(act_payload)
   # 不走 `_call_validated`：改进项**允许为 0 条**，按"空即重试"会把正常结果重跑三次
   period = 'yearly' if yearly else ('weekly' if weekly else 'monthly')
-  act_val = _validate(await _call(_action_system(period, getattr(spec, 'ticket', '')),
+  act_system = _action_system(period, getattr(spec, 'ticket', ''))
+  if yearly and getattr(spec, 'ticket', '') == 'change':
+    act_system += _CHANGE_YEARLY_TONE_RULES
+  act_val = _validate(await _call(act_system,
                                   act_payload, retries=retries, label='行动计划',
                                   max_tokens=(_YEARLY_ACTION_MAX_TOKENS if yearly
                                               else _ACTION_MAX_TOKENS)),
@@ -2194,6 +2740,8 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
   sum_system = _summary_system(getattr(spec, 'ticket', ''), period)
   if yearly:
     sum_system = _period_text('yearly', sum_system)
+  if yearly and getattr(spec, 'ticket', '') == 'change':
+    sum_system += _CHANGE_YEARLY_TONE_RULES
   summary = await _call_validated(sum_system, sum_payload,
                                   retries=retries, label='执行摘要',
                                   pick=lambda d: d['执行摘要'])
@@ -2222,4 +2770,6 @@ async def narrate(stats: dict, details: dict, spec, *, retries: int = 2) -> dict
               len(out['流程改进']) + len(out['内容改进']),
               len(out['流程改进']), len(out['内容改进']),
               len(out['执行摘要']), dropped_total)
+  if yearly and getattr(spec, 'ticket', '') == 'change':
+    out = _soften_tree(out)
   return out

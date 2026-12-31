@@ -11,12 +11,12 @@ accept/dc_level/quality/repeat/kpi/extras`），这样渲染层与解读契约�
   **验收时长**贴切得多。本节把它映射到与事件单同构的 `accept` 槽位。
 - **`breakdownEquipmentType`**：故障设备类型（127/127 有值、**32 类且已是中文**：
   冷水机组/UPS蓄电池/冷却塔/CDU/视频监控系统…）→ 故障单最有价值的维度（直接指向设备治理），
-  出**帕累托图**。
+  出**Top10 本期 vs 上期分组条**。
 - `checkEndApprove.approveTime`（验收时长，112/127）**同时存在** → 与处理时长对比，
   回答"卡在处理还是卡在验收"。
 - `deleteTime` 恒为 0（同事件单：**没有结束时间**）。
 - 详情里另有 `equipmentBrand/equipmentModel`（品牌/型号）与 `replaceSparePartsVOS`（换件）——
-  「故障根因与设备质量分析」章的详情依据，由 `tools/analysis_tools.py` 的详情白名单裁出来。
+  归因与处置汇总等章依赖的详情字段，由 `tools/analysis_tools.py` 的详情白名单裁出来。
 """
 
 import json
@@ -31,14 +31,15 @@ try:
     _build_scorecard, _counts_by_label, _cur_label,
     _date_axis, _day_str, _delta_attribution, _delta_text, _draw_cum_trend,
     _draw_mix_comp, _draw_mom_contrib, _draw_month_rates, _draw_month_trend,
-    _draw_rhythm, _draw_scorecard, _draw_week_metrics, _dt_series, _emit,
-    _human_minutes, _int_ticks, _legend_below, _level_palette,
+    _draw_rhythm, _draw_scorecard, _draw_week_metrics, _donut, _dt_series, _emit,
+    _human_minutes, _IMPACT_LADDER, _int_ticks, _legend_below, _level_palette,
     _mix_composition, _mix_shift, _month_rates, _month_rhythm, _month_series,
-    _mom_attribution, _mom_top, _park_duration_extras, _park_level_extras,
+    _mom_attribution, _mom_top, _park_duration_extras, _park_labeled,
+    _park_level_extras,
     _parse_accept, _pct, _pct_text, _peak_day_extras, _period_text, _prev_label,
     _quarter_series, _rate_score, _repeat_concentration, _scale_score,
-    _severity_colors,
-    _timeout_tiers, _top_card, _week_rates, _week_series, _window_trend,
+    _severity_colors, _stacked_barh, _sunburst, _timeout_tiers, _top_card,
+    _week_rates, _week_series, _window_trend,
     _year_repeat_block,
   )
 except ImportError:      # 沙箱：名字已随 common 源码注入
@@ -51,13 +52,19 @@ SPECIALTY_LABEL = {1: '供配电', 2: '制冷', 4: '智能化', 8: '其他'}
 _DUR_BINS = [0, 15, 30, 60, 120, 240, 480, 1440, 4320, 10 ** 9]
 _DUR_BIN_LABELS = ['<15分', '15-30分', '30-60分', '1-2时', '2-4时',
                    '4-8时', '8-12时', '12-24时', '>1天']
+# 年度只用 5 个粗档（环形图读起来比 9 档清晰；分界与 over_6h 阈值 360 分钟对齐）
+_DUR_BINS_YEARLY = [0, 60, 360, 1440, 4320, 10 ** 9]
+_DUR_BIN_LABELS_YEARLY = ['≤1时', '1-6时', '6-24时', '1-3天', '>3天']
 
 # 热力图最多展示的机房数
 _HEATMAP_MAX_DC = 12
-# 帕累托图取前 N 类设备
-_PARETO_TOP = 10
 # 部门时长分位的最小样本：单期有效样本更少的部门不出 P50/P90（也不判趋势）
 _DEPT_MIN_N = 3
+
+# 旭日图外环每专业最多保留的设备类型数（其余合并为「其余设备类型」，防标签重叠；
+# 不能叫「其他」—— 真实存在名为「其他」的设备类型）
+_SUNBURST_TOP_K = 8
+_SUNBURST_REST_LABEL = '其余设备类型'
 
 
 def _parse_ms(series: pd.Series) -> list:
@@ -121,6 +128,7 @@ def _overdue_rows(df: pd.DataFrame, minutes: list, lv_col: str, threshold: int) 
       lvl = '' if raw_lv is None or pd.isna(raw_lv) else str(raw_lv)
     rows.append({
       'ticketNo': str(r.get('ticketNo') or ''),
+      'ticketId': str(r.get('ticketId') or ''),
       'projectName': str(r.get('projectName') or '')[:40],
       'equipmentType': str(r.get('breakdownEquipmentType') or ''),
       'company': str(r.get('companyName') or ''),
@@ -140,8 +148,8 @@ _SCORE_DIMS = (
                '（无上期基数不扣分）。'),
   ('处理时效', '故障处理超时占比折分：100 − 0.6×处理超时占比（下限 40）。'),
   ('闭环质量', '故障关闭率与非驳回率加权（关闭率 60%，非驳回 40%）。'),
-  ('重复故障管控', '未落在重复故障簇（同类设备同一地点）中的单占比。'),
-  ('高危故障管控', '4 级及以上且未关闭的故障占比越低分越高。'),
+  ('重复故障管控', '未落在重复故障簇（同园区、同类设备、同一地点）中的单占比。'),
+  ('高危故障管控', '0–1 级且未关闭的故障占比越低分越高（故障级别数字越小越严重）。'),
 )
 
 
@@ -184,11 +192,11 @@ def _score_raw(m: dict) -> dict:
     '处理时效': f'超 6 小时占比 {over_6h}%' if over_6h is not None else '—',
     '闭环质量': f"关闭率 {m['closed_rate']}% · 驳回率 {m['reject_rate']}%",
     '重复故障管控': f"重复故障占比 {m['repeat_rate']}%",
-    '高危故障管控': f"高风险未关闭占比 {m['high_open_rate']}%",
+    '高危故障管控': f"高等级未关闭占比 {m['high_open_rate']}%",
   }
 
 
-def _bd_rate_specs(df, repeat_keys):
+def _bd_rate_specs(df, repeat_keys, park_label=''):
   """月报/年度关键率值：(名称, fn(sub) → 0~100)…（重复口径＝整期先聚类）。"""
   cols = getattr(df, 'columns', ())
 
@@ -209,8 +217,7 @@ def _bd_rate_specs(df, repeat_keys):
     if not {'breakdownEquipmentType', 'occurrenceSite'} <= set(
         getattr(sub, 'columns', ())):
       return None
-    key = (sub['breakdownEquipmentType'].astype(str).str.strip() + ' @ '
-           + sub['occurrenceSite'].astype(str).str.strip())
+    key = _repeat_key(sub, park_label)
     return _pct(int(key.isin(repeat_keys).sum()), len(sub))
 
   return [('处理超时占比', _over_6h_rate), ('驳回率', _reject_rate),
@@ -309,8 +316,192 @@ def _mix_comp(df_cur, df_prev, level_rows, park_rows, period, lv_col='level'):
   return rows, labels, _mix_composition(row_vals, seg_vals, rows, labels)
 
 
+def _breakdown_topics(df_cur: pd.DataFrame, df_prev: pd.DataFrame,
+                      park_label: str = '') -> dict:
+  """故障单按「专业 / 设备类型」两级归类（全量列表数据，0 额外取数）。
+
+  主维度＝设备类型（`breakdownEquipmentType`），辅维度＝专业（`specialty` 码值经
+  `SPECIALTY_LABEL` 解码）作旭日图内环；设备类型的 `group` 取该类型最常出现的专业。
+  园区取 `companyName`，单园区无该列回退 `park_label`；部门取 `dc`；`top_names` 取
+  `occurrenceSite`。上一期同规则重算，无上一期时 `prev_count` 与两个变化量一律
+  `None`（不写 0）。纯函数、沙箱可用。
+  """
+  total = int(len(df_cur))
+  prev_total = int(len(df_prev))
+  has_prev = prev_total > 0
+
+  def _clean(v) -> str:
+    if v is None:
+      return ''
+    try:
+      if pd.isna(v):
+        return ''
+    except (TypeError, ValueError):
+      pass
+    return str(v).strip()
+
+  def _level_label(v) -> str:
+    try:
+      f = float(v)
+    except (TypeError, ValueError):
+      return '未标注'
+    if pd.isna(f):
+      return '未标注'
+    return f'{int(f)}级'
+
+  def _spec_label(v) -> str:
+    s = _clean(v)
+    if not s:
+      return '未标注'
+    try:
+      return SPECIALTY_LABEL.get(int(float(s)), '未标注')
+    except (TypeError, ValueError):
+      return s if s in SPECIALTY_LABEL.values() else '未标注'
+
+  cols = set(df_cur.columns)
+  equips = (df_cur['breakdownEquipmentType'].tolist()
+            if 'breakdownEquipmentType' in cols else [None] * total)
+  specs = df_cur['specialty'].tolist() if 'specialty' in cols else [None] * total
+  lv_col = 'breakDownLevel' if 'breakDownLevel' in cols else (
+    'level' if 'level' in cols else '')
+  levels = df_cur[lv_col].tolist() if lv_col else [None] * total
+  parks = df_cur['companyName'].tolist() if 'companyName' in cols else [None] * total
+  dcs = df_cur['dc'].tolist() if 'dc' in cols else [None] * total
+  sites = (df_cur['occurrenceSite'].tolist() if 'occurrenceSite' in cols
+           else [None] * total)
+
+  group_counts: dict[str, int] = {}
+  type_counts: dict[str, int] = {}
+  group_levels: dict[str, dict[str, int]] = {}
+  group_parks: dict[str, dict[str, int]] = {}
+  group_dcs: dict[str, dict[str, int]] = {}
+  group_types: dict[str, dict[str, int]] = {}
+  type_levels: dict[str, dict[str, int]] = {}
+  type_groups: dict[str, dict[str, int]] = {}
+  type_names: dict[str, dict[str, int]] = {}
+
+  def _bump(d, key):
+    d[key] = d.get(key, 0) + 1
+
+  for i in range(total):
+    eq = _clean(equips[i]) or '未标注'
+    g = _spec_label(specs[i])
+    lv = _level_label(levels[i])
+    pk = _clean(parks[i]) or _clean(park_label) or '未标注'
+    dc = _clean(dcs[i]) or '未标注'
+    site = _clean(sites[i])
+    _bump(group_counts, g)
+    _bump(type_counts, eq)
+    _bump(group_levels.setdefault(g, {}), lv)
+    _bump(group_parks.setdefault(g, {}), pk)
+    _bump(group_dcs.setdefault(g, {}), dc)
+    _bump(group_types.setdefault(g, {}), eq)
+    _bump(type_levels.setdefault(eq, {}), lv)
+    _bump(type_groups.setdefault(eq, {}), g)
+    if site and eq != '未标注':
+      _bump(type_names.setdefault(eq, {}), site)
+
+  prev_group_counts: dict[str, int] = {}
+  prev_type_counts: dict[str, int] = {}
+  if has_prev:
+    prev_cols = set(df_prev.columns)
+    prev_equips = (df_prev['breakdownEquipmentType'].tolist()
+                   if 'breakdownEquipmentType' in prev_cols else [None] * prev_total)
+    prev_specs = (df_prev['specialty'].tolist() if 'specialty' in prev_cols
+                  else [None] * prev_total)
+    for i in range(prev_total):
+      _bump(prev_group_counts, _spec_label(prev_specs[i]))
+      _bump(prev_type_counts, _clean(prev_equips[i]) or '未标注')
+
+  def _ordered_levels(d) -> dict:
+    def _key(item):
+      k = item[0]
+      if k.endswith('级') and k[:-1].isdigit():
+        return (0, int(k[:-1]))
+      return (1, 0)
+    return {k: int(v) for k, v in sorted(d.items(), key=_key)}
+
+  def _top(d, n=3) -> list:
+    rows = sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+    return [[k, int(v)] for k, v in rows]
+
+  def _compare(cnt, prev_cnt):
+    if prev_cnt is None or not prev_total:
+      return None, None
+    share = _pct(cnt, total)
+    prev_share = _pct(prev_cnt, prev_total)
+    return int(cnt - prev_cnt), round(float(share) - float(prev_share), 1)
+
+  g_order = [SPECIALTY_LABEL[k] for k in sorted(SPECIALTY_LABEL)]
+  if group_counts.get('未标注'):
+    g_order.append('未标注')
+  groups = []
+  for g in g_order:
+    cnt = int(group_counts.get(g, 0))
+    prev_cnt = int(prev_group_counts.get(g, 0)) if has_prev else None
+    delta_count, delta_pp = _compare(cnt, prev_cnt)
+    groups.append({
+      'name': g,
+      'count': cnt,
+      'share': _pct(cnt, total),
+      'prev_count': prev_cnt,
+      'delta_count': delta_count,
+      'delta_pp': delta_pp,
+      'levels': _ordered_levels(group_levels.get(g, {})),
+      'parks': _top(group_parks.get(g, {})),
+      'dcs': _top(group_dcs.get(g, {})),
+      'top_types': _top(group_types.get(g, {})),
+    })
+
+  all_types = list(type_counts)
+  if has_prev:
+    for t in prev_type_counts:
+      if t not in type_counts:
+        all_types.append(t)
+  types = []
+  for t in all_types:
+    cnt = int(type_counts.get(t, 0))
+    prev_cnt = int(prev_type_counts.get(t, 0)) if has_prev else None
+    delta_count, delta_pp = _compare(cnt, prev_cnt)
+    tg = type_groups.get(t) or {}
+    group = (sorted(tg.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+             if tg else '未标注')
+    if group not in g_order:
+      group = '其他'
+    types.append({
+      'name': t,
+      'group': group,
+      'count': cnt,
+      'share': _pct(cnt, total),
+      'prev_count': prev_cnt,
+      'delta_count': delta_count,
+      'delta_pp': delta_pp,
+      'levels': _ordered_levels(type_levels.get(t, {})),
+      'top_names': _top(type_names.get(t, {})),
+    })
+  types.sort(key=lambda r: (-r['count'], -(r['prev_count'] or 0), r['name']))
+
+  unclassified = int(type_counts.get('未标注', 0))
+  classified = max(total - unclassified, 0)
+  return {
+    'total': total,
+    'prev_total': prev_total,
+    'classified': classified,
+    'other_n': 0,
+    'unclassified': unclassified,
+    'cov_pct': _pct(classified, total),
+    'groups': groups,
+    'types': types,
+    'unclassified_top_names': ([['（空设备类型）', unclassified]] if unclassified else []),
+    'other_top_names': [],
+  }
+
+
 def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> dict:
   """本期/上一期故障单 → 报告需要的全部统计（键与 `event_compute` 同构）。"""
+  # 全国口径的 companyName 是法人主体全称 → 统一映射为园区短名（禁公司名进报告）
+  df_cur, df_prev = _park_labeled(df_cur), _park_labeled(df_prev)
+  park_label = str((window or {}).get('scope') or '').strip()
   total = int(len(df_cur))
   prev_total = int(len(df_prev))
   cur_days = _day_str(df_cur['occurrenceTime']) if 'occurrenceTime' in df_cur else pd.Series([])
@@ -416,30 +607,39 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     _add_compare(rows, prev_total)
     dept = {'rows': rows, 'classes': len(rows), 'min_n': _DEPT_MIN_N}
 
-  # 设备类型（故障单标志性维度）：全部计数 + 帕累托前 N
-  equip = (df_cur['breakdownEquipmentType'].astype(str).value_counts()
-           if 'breakdownEquipmentType' in df_cur.columns else pd.Series([], dtype=int))
-  equip_rows = [{'name': str(k), 'count': int(v), 'pct': _pct(int(v), total)}
-                for k, v in equip.items()]
-  pareto = equip_rows[:_PARETO_TOP]
-  cum, running = [], 0
-  for r in pareto:
-    running += r['count']
-    cum.append(_pct(running, max(sum(x['count'] for x in equip_rows), 1)))
-  equipment = {'rows': equip_rows, 'pareto': pareto, 'cum_pct': cum,
-               'classes': len(equip_rows)}
+  # 设备类型（故障单标志性维度）：全量计数 + 本期/上期对比（Top10 图取 rows[:10]）
+  def _equip_counts(frame):
+    if 'breakdownEquipmentType' not in frame.columns:
+      return {}
+    s = frame['breakdownEquipmentType'].astype(str).str.strip()
+    s = s[~s.isin(['', 'nan', 'None'])]
+    return {str(k): int(v) for k, v in s.value_counts().items()}
+  cur_equip, prev_equip = _equip_counts(df_cur), _equip_counts(df_prev)
+  # 键取并集：上期有、本期降为 0 的类目也要出现，环比才有"下降"可言
+  equip_rows = []
+  for name in dict.fromkeys([*cur_equip.keys(), *prev_equip.keys()]):
+    n = cur_equip.get(name, 0)
+    equip_rows.append({'name': name, 'count': n, 'pct': _pct(n, total),
+                       'prev': (prev_equip.get(name, 0) if prev_total else None)})
+  equip_rows.sort(key=lambda r: (-r['count'], r['name']))
+  _add_compare(equip_rows, prev_total)
+  # `classes` 只算本期出现过的类别（上期有、本期已 0 单的类目进 rows 供环比，但不算「本期共 N 类」）
+  equipment = {'rows': equip_rows, 'classes': len(cur_equip)}
 
   # ---- 处理时效（**故障处理时长** faultHandlingTime，毫秒）----
   # 与事件单同构地放进 `accept` 槽位：渲染层只差"标签"，结构与表格形状完全一致
   minutes = cur_minutes                       # 已在部门块处解析（同一份数据）
   acc_minutes, _ = _parse_accept(df_cur)      # 验收时长（同一列 checkEndApprove）
+  _dur_yearly = (window or {}).get('period') == 'yearly'
+  _dur_bins = _DUR_BINS_YEARLY if _dur_yearly else _DUR_BINS
+  _dur_labels = _DUR_BIN_LABELS_YEARLY if _dur_yearly else _DUR_BIN_LABELS
   valid = [m for m in minutes if m is not None]
   accept = {'available': bool(valid), 'valid': len(valid), 'rows': total}
   if valid:
     s = pd.Series(valid)
-    binned = pd.cut(s, bins=_DUR_BINS, labels=_DUR_BIN_LABELS,
+    binned = pd.cut(s, bins=_dur_bins, labels=_dur_labels,
                     include_lowest=True, right=False)
-    hist_counts = binned.value_counts().reindex(_DUR_BIN_LABELS, fill_value=0)
+    hist_counts = binned.value_counts().reindex(_dur_labels, fill_value=0)
     acc_valid = [m for m in acc_minutes if m is not None]
     accept.update({
       'p50': round(float(s.quantile(0.5)), 1),
@@ -452,7 +652,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
                    'p95': _human_minutes(float(s.quantile(0.95))),
                    'mean': _human_minutes(float(s.mean())),
                    'max': _human_minutes(float(s.max()))},
-      'hist': {'labels': list(_DUR_BIN_LABELS),
+      'hist': {'labels': list(_dur_labels),
                'counts': [int(v) for v in hist_counts.tolist()]},
       # 验收时长（做"卡在处理还是卡在验收"的对比）
       'approve_valid': len(acc_valid),
@@ -476,8 +676,8 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
       for k, v in accept['by_level'].items()}
   else:
     accept.update({'p50': None, 'p90': None, 'p95': None, 'readable': {},
-                   'hist': {'labels': list(_DUR_BIN_LABELS),
-                            'counts': [0] * len(_DUR_BIN_LABELS)},
+                   'hist': {'labels': list(_dur_labels),
+                            'counts': [0] * len(_dur_labels)},
                    'approve_valid': 0, 'approve_p50': None, 'approve_p90': None,
                    'over_6h_n': 0, 'over_6h_rate': None,
                    'timeout_n': None, 'timeout_base': 0, 'timeout_rate': None,
@@ -514,19 +714,6 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
                  'all': overdue_rows, 'all_count': n, 'nationwide': nationwide,
                  'group_label': glabel, 'by_group': by_group}
 
-  # 设备类型 × 处理时长（第 6 章散点：x=单量, y=P50 处理时长 → 治理优先级 = 高频且高耗时）
-  scatter = []
-  if valid and 'breakdownEquipmentType' in df_cur.columns:
-    sc = pd.DataFrame({'equip': df_cur['breakdownEquipmentType'].astype(str).values,
-                       'minutes': minutes}).dropna(subset=['minutes'])
-    if len(sc):
-      g = sc.groupby('equip')['minutes']
-      agg = pd.DataFrame({'单量': g.count(), 'P50分钟': g.quantile(.5).round(1)}).reset_index()
-      scatter = [{'name': str(r['equip']), 'count': int(r['单量']), 'p50_min': float(r['P50分钟'])}
-                 for _, r in agg.sort_values(['单量', 'equip'],
-                                             ascending=[False, True]).iterrows()]
-  equipment['scatter'] = scatter
-
   # 机房 × 级别（热力图）
   dc_level = {'dcs': [], 'levels': [], 'matrix': []}
   if 'dc' in df_cur.columns and lv_col in df_cur.columns and total:
@@ -539,11 +726,12 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
   # 工单质量：只用有字段支撑的派生指标
   reject_n = int((df_cur['status'] == 2).sum()) if 'status' in df_cur.columns else 0
   closed_n = int((df_cur['stage'] == 5).sum()) if 'stage' in df_cur.columns else 0
-  repeat = _repeat_by_equipment(df_cur)   # 口径见函数 docstring
+  repeat = _repeat_by_equipment(df_cur, park_label)   # 口径见函数 docstring
   repeat_n = sum(r['count'] for r in repeat)
   quality = {
     'over_6h_rate': accept.get('over_6h_rate'),
     'over_6h_n': accept.get('over_6h_n'),
+    'over_6h_base': accept.get('valid'),
     'reject_n': reject_n,
     'reject_rate': _pct(reject_n, total),
     'closed_n': closed_n,
@@ -636,10 +824,10 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     'p90_duration': ({'value': accept['readable'].get('p90', '—'),
                       'sub': f"超 6 小时 {accept['over_6h_n']} 单（{accept['over_6h_rate']}%）"}
                      if accept.get('available') else {'value': '—', 'sub': '处理时长未回填'}),
-    'equipment_top': ({'value': equipment['pareto'][0]['name'][:6],
-                       'sub': f"{equipment['pareto'][0]['count']} 单（{equipment['pareto'][0]['pct']}%）"
+    'equipment_top': ({'value': equipment['rows'][0]['name'][:6],
+                       'sub': f"{equipment['rows'][0]['count']} 单（{equipment['rows'][0]['pct']}%）"
                               f" · 共 {equipment['classes']} 类"}
-                      if equipment['pareto'] else {'value': '—', 'sub': '无数据'}),
+                      if equipment['rows'] else {'value': '—', 'sub': '无数据'}),
   }
 
   out = {
@@ -660,7 +848,7 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     'charts_suppressed': total < CHART_MIN_ROWS,
   }
   # 周期专属维度（周报**不写这些键**，输出逐字不变）
-  rate_specs = (_bd_rate_specs(df_cur, {r['name'] for r in repeat})
+  rate_specs = (_bd_rate_specs(df_cur, {r['name'] for r in repeat}, park_label)
                 if period in ('monthly', 'yearly') else [])
   if period == 'monthly':
     out['rhythm'] = _month_rhythm(trend, window, '起')
@@ -692,12 +880,31 @@ def compute_stats(df_cur: pd.DataFrame, df_prev: pd.DataFrame, window: dict) -> 
     out['quarter_series'] = _quarter_series(df_cur, df_prev, 'occurrenceTime', window)
     dt_cur = (_dt_series(df_cur['occurrenceTime'])
               if 'occurrenceTime' in df_cur.columns else None)
-    names_cur = ((df_cur['breakdownEquipmentType'].astype(str).str.strip() + ' @ '
-                  + df_cur['occurrenceSite'].astype(str).str.strip())
+    names_cur = (_repeat_key(df_cur, park_label)
                  if {'breakdownEquipmentType', 'occurrenceSite'} <= set(df_cur.columns)
                  else None)
     out['year_repeat'] = _year_repeat_block(
       dt_cur, names_cur, repeat, total, repeat_rate=quality['repeat_rate'])
+    out['breakdown_topics'] = _breakdown_topics(
+      df_cur, df_prev, str((window or {}).get('scope') or ''))
+    # 第 4 章（故障级别与园区分布）合并章里的「级别 × 故障处理时长」表 / 事实同源切片
+    lv_rows = []
+    lv_valid = accept.get('valid') or 0
+    for lv_key, mins in sorted((accept.get('by_level') or {}).items()):
+      if not mins:
+        continue
+      s_lv = pd.Series(mins)
+      n_lv = len(mins)
+      over = int((s_lv > 360).sum())
+      lv_rows.append({
+        '级别': lv_key, '单数': n_lv, '占比': _pct(n_lv, lv_valid),
+        'P50分钟': round(float(s_lv.quantile(.5)), 1),
+        'P90分钟': round(float(s_lv.quantile(.9)), 1),
+        '超时单数': over, '超时率': _pct(over, n_lv),
+      })
+    if lv_rows:
+      out['level_duration'] = {'by_level': lv_rows,
+                               'levels': [r['级别'] for r in lv_rows]}
   return out
 
 
@@ -727,28 +934,58 @@ def _detail_targets(df: pd.DataFrame, repeat: list[dict], equipment: dict,
   return out[:top_n]
 
 
-def _repeat_by_equipment(df: pd.DataFrame) -> list[dict]:
-  """故障单的「重复」= **同类设备在同一地点反复故障**。
+def _repeat_parts(df: pd.DataFrame, park_label: str = ''):
+  """重复故障的三个聚类维度（园区、设备类型、发生地点）→ 三个 Series。
+
+  园区取映射后的 `companyName`（已映射为园区短名）；单园区取数不带该列，回退
+  `park_label`（`window['scope']`）；仍为空记「未标注」。**同一地点在不同园区不是同一簇**。
+  """
+  eq = df['breakdownEquipmentType'].astype(str).str.strip()
+  site = df['occurrenceSite'].astype(str).str.strip()
+  if 'companyName' in df.columns:
+    name = df['companyName'].astype(str).str.strip()
+    park = name.where(name != '', str(park_label or '').strip())
+  else:
+    park = pd.Series([str(park_label or '').strip()] * len(df), index=df.index)
+  park = park.where(park != '', '未标注')
+  return park, eq, site
+
+
+def _repeat_key(df: pd.DataFrame, park_label: str = ''):
+  """重复故障簇名（同时是聚类键与展示名）：`园区｜设备类型（发生地点）`，无 `@`、无公司名。"""
+  park, eq, site = _repeat_parts(df, park_label)
+  return park + '｜' + eq + '（' + site + '）'
+
+
+def _repeat_by_equipment(df: pd.DataFrame, park_label: str = '') -> list[dict]:
+  """故障单的「重复」= **同园区、同类设备在同一地点反复故障**。
 
   为什么不用事件单那套"按故障名称聚类"：实测故障名几乎不重名（本周 30 条 → 重复类别 0），
   按名称聚类会让这一整章永远空着。故障的重复要看"哪台/哪类设备在哪个机房反复出问题"，
-  这才是指向设备治理的口径。
+  这才是指向设备治理的口径；聚类必须含园区——不同园区同名的机房（M1冷冻站）不是同一簇。
   """
   if not {'breakdownEquipmentType', 'occurrenceSite'} <= set(df.columns):
     return []
-  key = (df['breakdownEquipmentType'].astype(str).str.strip() + ' @ '
-         + df['occurrenceSite'].astype(str).str.strip())
+  park, eq, site = _repeat_parts(df, park_label)
+  key = park + '｜' + eq + '（' + site + '）'
   counts = key.value_counts()
   rows = sorted(((str(k), int(v)) for k, v in counts[counts >= 2].items()),
                 key=lambda t: (-t[1], t[0]))
   out = []
   for name, cnt in rows:
-    sub = df[key == name]
+    mask = key == name
+    sub = df[mask]
     tickets = sorted(str(v) for v in sub.get('ticketNo', pd.Series(dtype=str)).tolist()
                      if isinstance(v, str) and v.strip())
     parks = sorted({str(p) for p in sub.get('companyName', []) if isinstance(p, str)})
+    if not parks:
+      parks = [str(park[mask].iloc[0])]
     dcs = sorted({str(d) for d in sub.get('dc', []) if isinstance(d, str)})
-    out.append({'name': name, 'count': cnt, 'parks': parks, 'dcs': dcs,
+    out.append({'name': name, 'count': cnt,
+                'park': str(park[mask].iloc[0]),
+                'equipment': str(eq[mask].iloc[0]),
+                'site': str(site[mask].iloc[0]),
+                'parks': parks, 'dcs': dcs,
                 '集中机房': dcs[0] if dcs else '', '集中机房单数': cnt,
                 'ticketNo': tickets[0] if tickets else ''})
   return out
@@ -774,7 +1011,7 @@ def _build_risk(df: pd.DataFrame, minutes: list, lv_col: str, repeat: list[dict]
   high_open_n = 0
   if open_mask is not None and lv_col in df.columns:
     lv = pd.to_numeric(df[lv_col], errors='coerce')
-    high_open_n = int(((lv >= 4) & open_mask).sum())
+    high_open_n = int(((lv <= 1) & open_mask).sum())
 
   open_n = int(open_mask.sum()) if open_mask is not None else 0
   long_n = int(long_mask.sum()) if long_mask is not None else 0
@@ -784,8 +1021,8 @@ def _build_risk(df: pd.DataFrame, minutes: list, lv_col: str, repeat: list[dict]
      '代表工单': _tickets(df[open_mask]) if open_mask is not None else []},
     {'风险': '长时间未处理（超 3 天）', '单数': long_n, '口径': '故障处理时长超过 3 天',
      '代表工单': _tickets(df[long_mask]) if long_mask is not None else []},
-    {'风险': '重复故障（设备类型 @ 地点）', '单数': repeat_n,
-     '口径': '同类设备在同一地点发生 2 次及以上',
+    {'风险': '重复故障（园区·设备类型·发生地点）', '单数': repeat_n,
+     '口径': '同园区、同类设备在同一地点发生 2 次及以上',
      '代表工单': [r['ticketNo'] for r in repeat[:5] if r.get('ticketNo')]},
   ]
   return {'open_n': open_n, 'open_rate': _pct(open_n, total),
@@ -801,7 +1038,7 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
   if stats.get('charts_suppressed'):
     return                                  # 样本 < CHART_MIN_ROWS：图表没有分布可言，章节用表格呈现
   colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
-  _MAIN, _CUR, _PREV, _ACCENT = colors[0], colors[0], colors[1], colors[3]
+  _MAIN, _CUR, _PREV = colors[0], colors[0], colors[1]
   _UP, _DOWN = colors[2], colors[1]          # 发散条形：增（恶化）＝橙，减（改善）＝绿
   period = (stats.get('window') or {}).get('period')
   cur_l, prev_l = _cur_label(period), _prev_label(period)
@@ -830,7 +1067,7 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     md = stats['mom_decomp']
     rows = list((md.get('dims') or {}).get(md.get('primary')) or [])[:8]
     _draw_mom_contrib(rows, '01c_mom_contrib', plt, rz_save, '起')
-  if stats.get('mix_shift'):
+  if stats.get('mix_shift') and period != 'yearly':
     lv_col = ('breakDownLevel' if 'breakDownLevel' in df_cur.columns
               else 'level')
     rows, cols, pct = _mix_comp(
@@ -842,16 +1079,29 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     _draw_week_metrics(stats['week_metrics'], '02c_week_metrics', plt, rz_save)
     _draw_cum_trend(stats['trend'], '02b_cum_trend', plt, rz_save, '起')
   if stats.get('month_series'):
-    _draw_month_trend(stats['month_series'], '01b_month_trend', plt, rz_save, '起')
-    _draw_month_rates(stats['month_series'], '02c_month_rates', plt, rz_save)
+    _draw_month_trend(stats['month_series'], '01b_month_trend', plt, rz_save, '起',
+                      enhance=(period == 'yearly'))
+    _draw_month_rates(stats['month_series'], '02c_month_rates', plt, rz_save,
+                      enhance=(period == 'yearly'))
 
-  # 图 2 故障级别分布
-  fig, ax = plt.subplots()
-  ax.bar([r['label'] for r in stats['level']], [r['count'] for r in stats['level']],
-         width=_bar_width(len(stats['level'])), color=_MAIN)
-  ax.set_xlabel('故障级别'), ax.set_ylabel('故障单量')
-  _int_ticks(ax)
-  _emit(fig, '02_level', plt, rz_save)
+  # 图 2 故障级别分布：年度改环形图（图例带单量与占比、环心故障总量，下方不再出表）；
+  # 周报/月报仍为单色柱状图（与事件报告一致）。
+  if period == 'yearly' and stats.get('level'):
+    fig, ax = plt.subplots(figsize=(4.8, 4.4))
+    level_rows = stats['level']
+    level_labels = [f"{r['label']} {r['count']} 起（{r['pct']}%）" for r in level_rows]
+    _donut(ax, level_labels, [r['count'] for r in level_rows],
+           _level_colors([r['label'] for r in level_rows]),
+           center=(f"{stats.get('total', 0)} 起", '故障总量'), ncol=2)
+    ax.set_xlim(-1.3, 1.3), ax.set_ylim(-1.3, 1.3)
+    _emit(fig, '02_level', plt, rz_save)
+  else:
+    fig, ax = plt.subplots()
+    ax.bar([r['label'] for r in stats['level']], [r['count'] for r in stats['level']],
+           width=_bar_width(len(stats['level'])), color=_MAIN)
+    ax.set_xlabel('故障级别'), ax.set_ylabel('故障单量')
+    _int_ticks(ax)
+    _emit(fig, '02_level', plt, rz_save)
 
   # 图 3 各园区（本期 vs 上一期）
   fig, ax = plt.subplots()
@@ -894,42 +1144,25 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     _legend_below(ax)
     _emit(fig, '09_park_level', plt, rz_save)
 
-  # 图 4 **设备类型帕累托**（柱 + 累计占比折线）—— 故障单的标志性图：
-  # 一眼看出"哪几类设备贡献了 80% 的故障"。累计占比是**轴线数字**不是数据标签，不违反"图不加标签"。
-  eq = stats['equipment']['pareto']
+  # 图 4 设备类型故障 Top10（本期 vs 上期）横向分组条 —— 故障单专属：
+  # 长尾类别只列 Top10，环比不靠折线读、直接两组柱并排看增减。
+  eq = (stats['equipment'].get('rows') or [])[:10]
   if eq:
-    fig, ax = plt.subplots()
-    xs = range(len(eq))
-    ax.bar(xs, [r['count'] for r in eq], width=_bar_width(len(eq)), color=_MAIN,
-           label='故障单量')
-    ax.set_xticks(list(xs))
-    ax.set_xticklabels([r['name'] for r in eq], rotation=30, ha='right')
-    ax.set_ylabel('故障单量')
-    _int_ticks(ax)
-    ax2 = ax.twinx()
-    ax2.plot(list(xs), stats['equipment']['cum_pct'], marker='o', color=_ACCENT,
-             label='累计占比')
-    ax2.set_ylabel('累计占比（%）')
-    ax2.set_ylim(0, 105)
-    h1, l1 = ax.get_legend_handles_labels()
-    h2, l2 = ax2.get_legend_handles_labels()
-    _legend_below(ax, ncol=2, handles=h1 + h2, labels=l1 + l2)
-    _emit(fig, '04_equipment_pareto', plt, rz_save)
-
-  # 图 5 设备类型 × 处理时长 散点（x=单量, y=P50 处理时长）—— 故障单专属：
-  # 右上象限＝"高频且高耗时"＝治理优先级最高。中位象限线是辅助线，不是数据标签（不加点标注）。
-  sc = stats['equipment'].get('scatter') or []
-  if len(sc) >= 2:
-    fig, ax = plt.subplots()
-    xs = [r['count'] for r in sc]
-    ys = [r['p50_min'] for r in sc]
-    ax.scatter(xs, ys, s=70, color=_MAIN, alpha=0.75, edgecolors='white',
-               linewidths=0.8, zorder=3)
-    ax.axvline(pd.Series(xs).median(), color=_ACCENT, linestyle='--', linewidth=1)
-    ax.axhline(pd.Series(ys).median(), color=_ACCENT, linestyle='--', linewidth=1)
-    ax.set_xlabel('故障单量'), ax.set_ylabel('处理时长 P50（分钟）')
+    fig, ax = plt.subplots(figsize=(8.2, min(6.0, max(4.8, 0.30 * len(eq) + 1.6))))
+    ys = list(range(len(eq)))
+    height = _bar_width(len(eq), 2)
+    cur_off, prev_off = _bar_offsets(len(eq), 2)
+    ax.barh([y + cur_off for y in ys], [r['count'] for r in eq], height=height,
+            label=cur_l, color=_CUR)
+    ax.barh([y + prev_off for y in ys], [r['prev'] or 0 for r in eq], height=height,
+            label=prev_l, color=_PREV)
+    ax.set_yticks(ys)
+    ax.set_yticklabels([r['name'] for r in eq])
+    ax.invert_yaxis()
+    ax.set_xlabel('故障单量')
     _int_ticks(ax, 'x')
-    _emit(fig, '05_equipment_scatter', plt, rz_save)
+    _legend_below(ax)
+    _emit(fig, '04_equipment_top10', plt, rz_save)
 
   # 图 6 各部门故障环比增减（发散条形：本期 − 上期）—— 事件单没有的维度。
   # 增（恶化）＝橙向右，减（改善）＝绿向左，绕 0 分列；不画数据标签，靠轴读数。
@@ -947,15 +1180,26 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
     _int_ticks(ax, 'x')
     _emit(fig, '06_dept_bar', plt, rz_save)
 
-  # 图 7 处理时长区间分布（直方图）
-  fig, ax = plt.subplots()
+  # 图 7 处理时长区间分布：年度改环形图（5 个粗档、图例带单量与占比、环心有效时长样本）；
+  # 周报/月报仍为 9 档直方图。
   hist = stats['accept']['hist']
-  ax.bar(hist['labels'], hist['counts'], width=_bar_width(len(hist['labels'])),
-         color=_MAIN)
-  ax.set_xlabel('故障处理时长'), ax.set_ylabel('故障单量')
-  ax.set_xticklabels(hist['labels'], rotation=30, ha='right')
-  _int_ticks(ax)
-  _emit(fig, '07_duration_hist', plt, rz_save)
+  if period == 'yearly':
+    hist_total = sum(hist['counts'])
+    fig, ax = plt.subplots(figsize=(4.8, 4.4))
+    hist_labels = [f"{lab} {cnt} 起（{_pct(cnt, hist_total)}%）"
+                   for lab, cnt in zip(hist['labels'], hist['counts'])]
+    _donut(ax, hist_labels, hist['counts'], _IMPACT_LADDER,
+           center=(f"{hist_total} 起", '有效时长样本'), ncol=2)
+    ax.set_xlim(-1.3, 1.3), ax.set_ylim(-1.3, 1.3)
+    _emit(fig, '07_duration_hist', plt, rz_save)
+  else:
+    fig, ax = plt.subplots()
+    ax.bar(hist['labels'], hist['counts'], width=_bar_width(len(hist['labels'])),
+           color=_MAIN)
+    ax.set_xlabel('故障处理时长'), ax.set_ylabel('故障单量')
+    ax.set_xticklabels(hist['labels'], rotation=30, ha='right')
+    _int_ticks(ax)
+    _emit(fig, '07_duration_hist', plt, rz_save)
 
   # 图「超时工单分布」（第 8 章）：全国按园区、单园区按部门 —— 一眼看超时集中在哪。
   # 双指标但**分两张并排小图**（不叠双轴）：左「超时单数」蓝条（整数计数轴），右「超时率」
@@ -991,6 +1235,76 @@ def draw_charts(df_cur: pd.DataFrame, df_prev: pd.DataFrame, stats: dict, plt, r
       axr.set_xlim(0, 100)
       axr.set_xlabel('超时率（%）')
     _emit(fig, '10_overdue_group', plt, rz_save)
+
+  # ===== 第 9 章「故障归因与处置汇总分析」（仅年度，3 张图；热力图与园区树图在 render 沙箱二次绘制） =====
+  bt = stats.get('breakdown_topics') or {}
+  if period == 'yearly' and bt:
+    top_types = (bt.get('types') or [])[:10]
+    if top_types:
+      fig, ax = plt.subplots(
+        figsize=(8.2, min(6.0, max(4.8, 0.30 * len(top_types) + 1.6))))
+      names = [str(t.get('name') or '') for t in top_types]
+      ys = list(range(len(names)))
+      height = _bar_width(len(names), 2)
+      cur_off, prev_off = _bar_offsets(len(names), 2)
+      cur_vals = [int(t.get('count') or 0) for t in top_types]
+      prev_vals = [int(t.get('prev_count') or 0) for t in top_types]
+      ax.barh([y + cur_off for y in ys], cur_vals, height=height,
+              label=cur_l, color=_CUR)
+      ax.barh([y + prev_off for y in ys], prev_vals, height=height,
+              label=prev_l, color=_PREV)
+      ax.set_yticks(ys)
+      ax.set_yticklabels(names)
+      ax.invert_yaxis()
+      ax.set_xlabel('故障单量')
+      _int_ticks(ax, 'x')
+      _legend_below(ax)
+      _emit(fig, '10_breakdown_topics', plt, rz_save)
+
+    g_order = [SPECIALTY_LABEL[k] for k in sorted(SPECIALTY_LABEL)]
+    if any(int(g.get('count') or 0) for g in (bt.get('groups') or [])
+           if str(g.get('name') or '') == '未标注'):
+      g_order.append('未标注')
+    buckets = {}
+    for t in (bt.get('types') or []):
+      cnt = int(t.get('count') or 0)
+      if cnt <= 0:
+        continue
+      g = str(t.get('group') or '')
+      if g not in g_order:
+        g = '其他'
+      buckets.setdefault(g, []).append({'name': str(t.get('name') or ''), 'value': cnt})
+    sectors = []
+    for g in g_order:
+      kids = buckets.get(g) or []
+      if not kids:
+        continue
+      shown = kids[:_SUNBURST_TOP_K]
+      rest = sum(int(k['value']) for k in kids[_SUNBURST_TOP_K:])
+      if rest > 0:
+        shown = shown + [{'name': _SUNBURST_REST_LABEL, 'value': rest}]
+      sectors.append({'name': g, 'children': shown})
+    if sectors:
+      fig, ax = plt.subplots(figsize=(8.2, 6.0))
+      _sunburst(ax, sectors)
+      _emit(fig, '10_breakdown_topics_sunburst', plt, rz_save)
+
+    lv_cols = ['0级', '1级', '2级', '3级', '4级']
+    if any(int((t.get('levels') or {}).get('未标注') or 0) for t in top_types):
+      lv_cols.append('未标注')
+    lv_matrix = [[int((t.get('levels') or {}).get(lb) or 0) for lb in lv_cols]
+                 for t in top_types]
+    if top_types and any(any(r) for r in lv_matrix):
+      lv_known = [c for c in lv_cols if c != '未标注']
+      lv_colors = _level_colors(lv_known)
+      if '未标注' in lv_cols:
+        lv_colors = lv_colors + ['#c3ccd6']
+      fig, ax = plt.subplots(
+        figsize=(8.2, min(6.0, max(4.8, 0.30 * len(top_types) + 1.6))))
+      _stacked_barh(ax, [str(t.get('name') or '') for t in top_types], lv_cols,
+                    lv_matrix, lv_colors, ncol=len(lv_cols))
+      ax.set_xlabel('故障单量')
+      _emit(fig, '10_breakdown_topics_level', plt, rz_save)
 
 
 def main(plt, rz_save, rz_heat=(), rz_level=()) -> None:

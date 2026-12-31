@@ -474,6 +474,16 @@ def test_event_topic_classification_samples():
   assert event_topic_of('冷通道温度过高')[1] == '冷通道温湿度传感器'
 
 
+def test_sunburst_label_format():
+  """旭日图标签文案：外环标签与中心孔行（名称 + 单量 + 占比，小数归一、极低占比归 0%）。"""
+  from service.scheduled_task.report.common import _sunburst_label, _sunburst_row
+  assert _sunburst_label('温湿度', 3404, 8471) == '温湿度  3404 单（40.2%）'
+  assert _sunburst_label('消防', 2, 8471) == '消防  2 单（0%）'
+  assert _sunburst_label('未标注', 5, 10) == '未标注  5 单（50%）'
+  assert _sunburst_row('温湿度', 3404, 8468) == '温湿度 3404 单 · 40.2%'
+  assert _sunburst_row('消防', 2, 8468) == '消防 2 单 · 0%'
+
+
 def test_event_topics_stats_structure():
   """月/年度写 `stats['event_topics']`（专业 7 类 + 事件一级 + 其他/未标注 + 园区回退），周报无该键。"""
   from service.scheduled_task.report.common import EVENT_TOPIC_GROUPS, EVENT_TOPIC_RULES

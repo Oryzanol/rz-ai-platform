@@ -1,0 +1,15 @@
+# Grafana 数据源（provisioning）：Prometheus（vLLM 模型服务指标）。
+# 与 grafana-datasource.yaml 的 TDengine 数据源并存，各自独立文件。
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus              # 仪表盘 JSON 按 uid 引用，固定不变
+    type: prometheus
+    access: proxy                # Grafana 服务端直连（同 app-net，服务名 prometheus）
+    url: http://prometheus:9090
+    isDefault: false
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s

@@ -25,7 +25,7 @@
 | 3 | 诊断/处置及时 | 详情影响时长可用且「影响不足 1 小时」≥70%；否则退回 `scorecard` 的「响应时效」/「处理时效」≥80 分 |
 | 4 | 闭环完成 | 未关闭占比 <10%（变更/问题/阈值）；故障用关闭率 ≥90% |
 | 5 | 按时完成 | 未按时完成率 <5%（变更）、未按时执行率 <10%（阈值） |
-| 6 | 高等级占比 | 1–2 级占比 ≤20%（**平台经验线**，`risks` 无对应项） |
+| 6 | 高等级占比 | 0–1 级占比 ≤20%（**平台经验线**，`risks` 无对应项；故障/事件级别数字越小越严重） |
 | 7 | 重复管控 | 事件重复占比 <15%；故障/问题重复占比 <10% |
 | 8 | 处置规范 | 驳回率 <10%；无驳回率的类型退回 `scorecard` 的「处置质量」/「闭环质量」≥80 分 |
 | 9 | 紧急变更占比 | 紧急变更 <10% |
@@ -85,7 +85,7 @@ _MAX_REPEAT_EVENT = 15     # 事件重复占比：≥30 高 / 15–30 中
 _MAX_REPEAT = 10           # 故障/问题重复占比：≥20 高 / 10–20 中
 _MAX_EMERGENCY = 10        # 紧急变更占比：≥20 高 / 10–20 中
 _MAX_ENTRY_LAG = 8         # 录入滞后 / 建单延迟 P90（小时）：≥24 高 / 8–24 中
-_MAX_HIGH_LEVEL = 20       # 1–2 级占比：**平台经验线**，risks 无对应项
+_MAX_HIGH_LEVEL = 20       # 0–1 级占比（数字越小越严重）：**平台经验线**，risks 无对应项
 _MIN_TIMEOUT_DROP_PP = 2.0  # 验收超时率峰值→末月回落 ≥2 个百分点视为持续回落信号
 
 
@@ -279,7 +279,7 @@ def _say_on_time(stats: dict, spec) -> str:
 
 
 def _level_split(stats: dict) -> tuple[float, float] | None:
-  """`(1–2 级单数, 全部单数)`；级别标签不是「N级」形态时返回 None。"""
+  """`(0–1 级单数, 全部单数)`；级别标签不是「N级」形态时返回 None。"""
   rows = stats.get('level') or []
   high = total = 0.0
   for r in rows:
@@ -292,7 +292,7 @@ def _level_split(stats: dict) -> tuple[float, float] | None:
     except ValueError:
       continue
     total += count
-    if lv <= 2:
+    if lv <= 1:
       high += count
   if not total:
     return None
@@ -300,7 +300,7 @@ def _level_split(stats: dict) -> tuple[float, float] | None:
 
 
 def _say_high_level(stats: dict, spec) -> str:
-  """高等级占比：1–2 级 ≤20%（平台经验线，`risks` 无对应项）。"""
+  """高等级占比：0–1 级 ≤20%（平台经验线，`risks` 无对应项）。"""
   ticket = getattr(spec, 'ticket', '')
   if ticket not in ('event', 'breakdown'):
     return ''
@@ -315,12 +315,12 @@ def _say_high_level(stats: dict, spec) -> str:
     else ('故障', getattr(spec, 'count_unit', '起'))
   if _is_yearly(stats, spec):
     if not high:
-      return f'全年未出现 1–2 级高等级{noun}（{_t(total)} {unit}均在 3–4 级），等级结构良好'
-    return (f'1–2 级{noun} {_t(high)} {unit}（{_t(pct)}%），'
+      return f'全年未出现 0–1 级高等级{noun}（{_t(total)} {unit}均在 2–4 级），等级结构良好'
+    return (f'0–1 级{noun} {_t(high)} {unit}（{_t(pct)}%），'
             f'低于 {_MAX_HIGH_LEVEL}% 关注线，高等级{noun}占比可控')
   if not high:
-    return f'本期未出现 1–2 级高等级{noun}（{_t(total)} {unit}均在 3–4 级）'
-  return f'1–2 级{noun} {_t(high)} {unit}（{_t(pct)}%），仍以 3–4 级为主'
+    return f'本期未出现 0–1 级高等级{noun}（{_t(total)} {unit}均在 2–4 级）'
+  return f'0–1 级{noun} {_t(high)} {unit}（{_t(pct)}%），仍以 2–4 级为主'
 
 
 def _say_repeat(stats: dict, spec) -> str:
@@ -472,7 +472,7 @@ def _month_label(labels: list[str], idx) -> str:
 
 
 def _prev_high_level_pct(stats: dict) -> float | None:
-  """去年 1–2 级事件占比合计（取 `mix_shift.dims['等级']` 的 `上期占比` 求和）。"""
+  """去年 0–1 级事件占比合计（取 `mix_shift.dims['等级']` 的 `上期占比` 求和）。"""
   rows = ((stats.get('mix_shift') or {}).get('dims') or {}).get('等级')
   if not isinstance(rows, list) or not rows:
     return None
@@ -490,7 +490,7 @@ def _prev_high_level_pct(stats: dict) -> float | None:
     if prev is None:
       return None
     seen = True
-    if lv <= 2:
+    if lv <= 1:
       total += prev
   return round(total, 1) if seen else None
 
@@ -509,12 +509,12 @@ def _sig_high_level(stats: dict, spec) -> dict | None:
     return None
   diff = round(prev_pct - pct, 1)
   unit = getattr(spec, 'count_unit', '起')
-  head = f'1–2 级事件 {_t(high)} {unit}（{_t(pct)}%）'
+  head = f'0–1 级事件 {_t(high)} {unit}（{_t(pct)}%）'
   display = f'{head}，较去年（{_t(prev_pct)}%）下降 {_t(diff)} 个百分点'
   sentence = (f'{head}，较去年（{_t(prev_pct)}%）下降 {_t(diff)} 个百分点，'
               f'低于 {_MAX_HIGH_LEVEL}% 关注线，高等级事件占比可控，'
               f'表明高等级事件的源头管控与早期处置保持在较好水平')
-  basis = (f'1–2 级事件占比 {_t(pct)}% ≤{_MAX_HIGH_LEVEL}% 关注线，'
+  basis = (f'0–1 级事件占比 {_t(pct)}% ≤{_MAX_HIGH_LEVEL}% 关注线，'
            f'且低于去年 {_t(prev_pct)}%')
   return {'亮点项': '高等级占比', '本期表现': display, '数据依据': basis, '句子': sentence}
 
