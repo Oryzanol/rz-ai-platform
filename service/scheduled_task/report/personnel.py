@@ -76,7 +76,7 @@ _PARK_ORDER = {item['name']: index for index, item in enumerate(PARKS)}
 # 职级在部门人员列表的 level。professionLevel 与职级不是一回事，不读。
 _LEVEL_KEYS = ('level', '职级', '人员等级')
 # 1.2 新增、1.3 变动、1.4 离退先不出报告。计算函数和快照仍保留，改回 True 即可恢复。
-_SHOW_STAFF_MOVE_SECTIONS = False
+_SHOW_STAFF_MOVE_SECTIONS = True
 
 
 def _personnel_weekly_weekday() -> int:

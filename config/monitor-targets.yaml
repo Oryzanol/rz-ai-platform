@@ -1,0 +1,61 @@
+# 本地开发用。部署到生产机后把 collect_mode 改成 local 或 auto。
+# 口令不要写进本文件。
+
+collect_mode: ssh
+
+ssh:
+  host: 10.100.17.151
+  port: 22
+  user: range
+  identity_file: ~/.ssh/id_ed25519
+
+defaults:
+  window_seconds: 120
+  refresh_seconds: 30
+  log_timezone: UTC
+  ssh_timeout_seconds: 90
+  error_list_hours: 24       # 兼容旧字段；页面日志统计按 error_retain_days 按日展示
+  error_retain_days: 30      # 库里错误日志保留天数，页面按日文件展示，到期自动删除
+  error_text_max_chars: 500  # 单条失败原文最长保留字数
+
+services:
+  - id: dcim-ingest
+    name: DCIM监控
+    enabled: true
+    collector: docker_logs
+    parser: dcim_ingest
+    container: rz-dcim-ingest
+    docker_logs_stderr: true
+    metrics:
+      - lag
+      - row_rate
+      - flush_duration
+      - lag_trend
+      - error_count
+  - id: qwen35
+    name: Qwen3.5监控
+    enabled: true
+    collector: qwen
+    parser: qwen
+    container: rz-backend
+    docker_logs_stderr: true
+    prometheus_url: http://127.0.0.1:9090          # SSH：在目标机宿主机上查
+    prometheus_url_local: http://rz-prometheus:9090  # local：rz-backend 容器走 Docker 网
+    kpi_refresh_seconds: 8
+    stream_hours: 24
+    chart_days: 3
+    chart_step_seconds: 300
+  - id: rag-deps
+    name: 检索与解析
+    enabled: true
+    collector: rag_deps
+    parser: rag_deps
+    container: rz-backend
+    docker_logs_stderr: true
+    refresh_seconds: 10
+    stream_hours: 24
+    embedding_probe: http://10.100.17.203:18888/v1/models
+    reranker_probe: http://10.100.17.203:18889/v1/models
+    mineru_probe: http://10.100.17.203:7860/
+    mineru_concurrency: 3
+    mineru_slot_key: mineru:gradio:slots

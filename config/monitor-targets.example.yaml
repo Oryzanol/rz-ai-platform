@@ -1,0 +1,73 @@
+# 系统监控：连接与服务清单（唯一来源）。
+# 复制为 config/monitor-targets.yaml 后按环境修改。代码里不写死 IP / 容器名 / SSH 用户。
+#
+# collect_mode:
+#   ssh   — 开发机经内网 SSH 到目标机采集（本地开发）
+#   local — 本机直接 docker / 读日志 / 调接口（部署到生产机之后）
+#   auto  — 本机存在目标容器则 local，否则 ssh
+
+collect_mode: ssh
+
+ssh:
+  host: 10.100.17.151
+  port: 22
+  user: range
+  # 使用本机已有 SSH 密钥，不要把密码写进本文件或前端
+  identity_file: ~/.ssh/id_ed25519
+
+defaults:
+  window_seconds: 120
+  refresh_seconds: 30
+  log_timezone: UTC        # docker 日志时间是 UTC，页面显示转北京时间
+  ssh_timeout_seconds: 90
+  error_list_hours: 24     # 兼容旧字段；页面日志统计按 error_retain_days 按日展示
+  error_retain_days: 30    # 库里错误日志保留天数，页面按日文件展示，到期自动删除
+  error_text_max_chars: 500
+
+services:
+  - id: dcim-ingest
+    name: DCIM监控
+    enabled: true
+    collector: docker_logs
+    parser: dcim_ingest
+    container: rz-dcim-ingest
+    docker_logs_stderr: true    # Python 日志在 stderr，必须 2>&1
+    metrics:
+      - lag
+      - row_rate
+      - flush_duration
+      - lag_trend
+      - error_count
+  - id: qwen35
+    name: Qwen3.5监控
+    enabled: true
+    collector: qwen
+    parser: qwen
+    container: rz-backend
+    docker_logs_stderr: true
+    prometheus_url: http://127.0.0.1:9090            # SSH：在目标机宿主机上查
+    prometheus_url_local: http://rz-prometheus:9090  # local：后端容器走 Docker 网，不对外暴露 9090
+    kpi_refresh_seconds: 8                           # 只刷新 KPI；日志和 3 天折线仍跟 defaults.refresh_seconds
+    stream_hours: 24
+    chart_days: 3
+    chart_step_seconds: 300
+  - id: rag-deps
+    name: 检索与解析
+    enabled: true
+    collector: rag_deps
+    parser: rag_deps
+    container: rz-backend
+    docker_logs_stderr: true
+    refresh_seconds: 10
+    stream_hours: 24
+    embedding_probe: http://10.100.17.203:18888/v1/models   # 在目标机上探活，不要写进代码
+    reranker_probe: http://10.100.17.203:18889/v1/models
+    mineru_probe: http://10.100.17.203:7860/
+    mineru_concurrency: 3
+    mineru_slot_key: mineru:gradio:slots
+    # 以后加新服务只在本列表追加一项，例如：
+    # - id: backend-health
+    #   name: 平台后端
+    #   enabled: false
+    #   collector: http_health
+    #   url: http://127.0.0.1:8000/api/v1/health

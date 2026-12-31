@@ -17,6 +17,7 @@ import {
   Shield,
   KeyRound,
   Settings,
+  Activity,
   Bell,
   Menu,
   PanelLeftClose,
@@ -103,6 +104,7 @@ const navGroups: NavGroup[] = [
     label: '系统管理',
     items: [
       { href: '/admin', label: '用户与权限', icon: Users, role: 'admin' },
+      { href: '/monitor', label: '系统监控', icon: Activity, perm: 'system:admin' },
       { href: '/permission', label: '权限中心', icon: Shield },
       { href: '/auth-center', label: '认证中心', icon: KeyRound },
       { href: '/settings', label: '个人设置', icon: Settings },
